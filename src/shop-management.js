@@ -147,6 +147,7 @@ export function openShopManagement(db, { staffPassword, demoOwners = [], transac
   `);
   const selectAssignment = db.prepare('SELECT * FROM shop_assignments WHERE username = ? AND shop_id = ?');
   const selectShopIds = db.prepare('SELECT id FROM shops WHERE partner_id = ? ORDER BY name, id');
+  const selectPartnerShops = db.prepare('SELECT id, name FROM shops WHERE partner_id = ? ORDER BY name, id');
   const selectStaffShopIds = db.prepare(`
     SELECT s.id FROM shops s JOIN shop_assignments a ON a.shop_id = s.id
     WHERE s.partner_id = ? AND a.username = ? ORDER BY s.name, s.id
@@ -251,6 +252,12 @@ export function openShopManagement(db, { staffPassword, demoOwners = [], transac
         settings: { ...defaultSettings, ...JSON.parse(row.settings) },
         partnerId: row.partner_id,
       };
+    },
+    publicShops(partnerId, language = 'pl') {
+      return selectPartnerShops.all(partnerId).map(({ id, name }) => {
+        const copy = copyForShop(id);
+        return { id, name: language === 'en' ? copy.nameEn || name : name };
+      });
     },
     renterCopy(actor, shopId, input) {
       requireOwner(actor);

@@ -13,6 +13,9 @@ test('Gość wybiera dostępny termin, widzi cenę i sprzedawcę, a potwierdzeni
   });
   assert.equal(offer.body.currency, 'PLN');
   assert.equal(offer.body.slots[0].total, 2000);
+  assert.equal(offer.body.slots[0].availableQuantities, undefined);
+  assert.equal(offer.body.slots[0].availableItems[offer.body.category.id], true);
+  assert.deepEqual(offer.body.shops, [{ id: 'warszawa-demo', name: 'Warszawa – punkt pokazowy' }]);
 
   const selection = app.selection(offer.body);
   const hold = await app.request('/api/checkouts', { method: 'POST', body: selection });
@@ -20,8 +23,19 @@ test('Gość wybiera dostępny termin, widzi cenę i sprzedawcę, a potwierdzeni
   assert.equal(hold.body.status, 'held');
   assert.equal(hold.body.expiresAt, '2027-01-15T13:18:00.000Z');
   assert.equal(hold.body.total, 2000);
-  assert.equal((await app.request('/api/checkouts', { method: 'POST', body: selection })).status, 409);
+  const overStock = await app.request('/api/checkouts', { method: 'POST', body: selection });
+  assert.equal(overStock.status, 409);
+  assert.match(overStock.body.error, /Wybrana liczba sztuk dla: Rower turystyczny przekracza dostępność/);
+  assert.doesNotMatch(overStock.body.error, /\d/);
   assert.equal((await app.request(`/api/checkouts/${hold.body.id}`)).body.expiresAt, hold.body.expiresAt);
+
+  const replaced = await app.request('/api/checkouts', {
+    method: 'POST',
+    body: { ...selection, replaceCheckoutId: hold.body.id },
+  });
+  assert.equal(replaced.status, 201);
+  assert.notEqual(replaced.body.id, hold.body.id);
+  assert.equal((await app.request(`/api/checkouts/${hold.body.id}`)).body.status, 'replaced');
 });
 
 const renter = {
@@ -47,10 +61,17 @@ test('Ponowienie potwierdzenia zachowuje blokadę, a ważny formularz przenosi j
   assert.equal(retried.body.expiresAt, '2027-01-15T13:18:00.000Z');
 
   const pay = (details) => app.request(initial.path + '/payment', { method: 'POST', body: details });
-  for (const invalid of [{ acceptedTerms: false }, { email: 'x' }, { phone: '' }, { riderHeight: 0 }]) {
+  for (const invalid of [
+    { acceptedTerms: false },
+    { email: 'x' },
+    { phone: '' },
+    { phone: '+48 0500 123 456' },
+    { phone: '500 123 456' },
+    { riderHeight: 0 },
+  ]) {
     assert.equal((await pay({ ...renter, ...invalid })).status, 400);
   }
-  const started = await pay(renter);
+  const started = await pay({ ...renter, phone: '+49 151 234 5678' });
   assert.equal(started.status, 200);
   assert.equal(started.body.status, 'payment');
   assert.equal(started.body.expiresAt, '2027-01-15T13:26:00.000Z');

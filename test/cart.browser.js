@@ -18,12 +18,18 @@ test('Obsługa ustawia zapas i przydziela rowery przy odbiorze koszyka z akcesor
 
   const page = await browser.newPage({ locale: 'pl-PL' });
   await page.goto(app.origin);
+  await page.getByRole('button', { name: 'Sprawdź dostępność' }).click();
+  await page.getByLabel('Rower turystyczny', { exact: true }).fill('1');
   await page.getByLabel('Rower dziecięcy', { exact: true }).fill('2');
   const accessory = page.getByLabel('Kask', { exact: true });
-  assert.equal(await accessory.getAttribute('max'), '1');
+  assert.equal(await accessory.getAttribute('max'), '99');
+  await accessory.fill('2');
+  await page.getByRole('button', { name: 'Kontynuuj' }).click();
+  await page.getByRole('alert').filter({ hasText: /Wybrana liczba sztuk dla: Kask przekracza dostępność/ }).waitFor();
+
   await accessory.fill('1');
   assert.match(await page.getByTestId('total').textContent(), /55,00\sPLN/);
-  await page.getByRole('button', { name: 'Potwierdź wybór' }).click();
+  await page.getByRole('button', { name: 'Kontynuuj' }).click();
 
   await page.getByLabel('Wzrost uczestnika — Rower turystyczny 1 (cm)').fill('176');
   await page.getByLabel('Wzrost uczestnika — Rower dziecięcy 1 (cm)').fill('119');
@@ -34,11 +40,11 @@ test('Obsługa ustawia zapas i przydziela rowery przy odbiorze koszyka z akcesor
   assert.equal(await second.inputValue(), '');
   await second.fill('131');
   await page.getByLabel('Adres e-mail').fill('koszyk@example.test');
-  await page.getByLabel('Numer telefonu').fill('+48 500 123 456');
-  await page.getByLabel('Akceptuję warunki najmu').check();
+  await page.getByLabel('Numer telefonu').fill('500 123 456');
+  await page.locator('#accept-terms').check();
   const [popup] = await Promise.all([
     page.waitForEvent('popup'),
-    page.getByRole('button', { name: 'Zapłać' }).click(),
+    page.getByRole('button', { name: 'Przejdź do płatności' }).click(),
   ]);
   await popup.getByRole('button', { name: 'Zasymuluj płatność' }).click();
   await page.getByRole('heading', { name: 'Rezerwacja potwierdzona' }).waitFor();

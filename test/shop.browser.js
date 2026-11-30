@@ -17,14 +17,16 @@ test('Właściciel ustawia godziny i limity punktu, a gość wybiera dostępny p
   await owner.getByText('Zapisano ustawienia punktu.').waitFor();
 
   const widget = await browser.newPage();
+  widget.setDefaultTimeout(5000);
   await widget.goto(app.origin);
-  const pickup = widget.getByLabel('Termin odbioru', { exact: true });
-  const returns = widget.getByLabel('Termin zwrotu', { exact: true });
-  await pickup.selectOption('2027-01-15T10:30:00.000Z');
-  await returns.locator('option[value="2027-01-15T11:00:00.000Z"]').waitFor({ state: 'attached' });
-  assert.match(await pickup.locator('option:checked').textContent(), /11:30/);
-  assert.match(await returns.locator('option:checked').textContent(), /12:00/);
-  await widget.getByRole('button', { name: 'Potwierdź wybór' }).click();
+  await widget.locator('#pickup-time-btn').click();
+  await widget.locator('#pickup-time-popover [role="option"]').filter({ hasText: '11:30' }).click();
+  assert.match(await widget.locator('#pickup-time-label').textContent(), /11:30/);
+  assert.match(await widget.locator('#return-time-label').textContent(), /12:00/);
+
+  await widget.getByRole('button', { name: 'Sprawdź dostępność' }).click();
+  await widget.getByLabel('Rower turystyczny', { exact: true }).fill('1');
+  await widget.getByRole('button', { name: 'Kontynuuj' }).click();
   await widget.getByLabel('Adres e-mail').waitFor();
   assert.match(await widget.locator('#selected-slot').textContent(), /11:30.*12:00/);
 });

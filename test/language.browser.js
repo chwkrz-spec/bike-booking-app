@@ -34,7 +34,7 @@ async function checkBooking(app, renter, result) {
   assert.match(result.body.content, /Booking details and cancellation/);
 }
 
-test('Widget booking keeps English through private resume, simulated payment, confirmation, and cancellation', async (t) => {
+test('Widget booking keeps English through delayed private resume, simulated payment, confirmation, and cancellation', async (t) => {
   const app = await startTestApp(t);
   const browser = await chromium.launch();
   t.after(() => browser.close());
@@ -47,34 +47,51 @@ test('Widget booking keeps English through private resume, simulated payment, co
   await original.reload();
   await original.getByLabel('Język / Language').selectOption('en');
   await original.getByText('Ride by the river.').waitFor();
-  await original.getByLabel('Pickup time').selectOption(pickup);
-  await original.getByLabel('Return time').selectOption(returned);
-  await original.getByRole('button', { name: 'Confirm selection' }).click();
-  await original.getByText('Rental terms', { exact: true }).click();
-  await original.getByText(terms, { exact: false }).waitFor();
-  await original.getByLabel('Email address').fill('english-widget@example.test');
-  await original.getByLabel('Phone number').fill('+48 500 123 456');
 
-  const [sent] = await Promise.all([
-    original.waitForResponse(/\/api\/checkouts\/[^/]+\/resume-link$/),
-    original.getByRole('button', { name: 'Email me a link to finish booking' }).click(),
+  await original.locator('#return-time-btn').click();
+  await original.locator('#return-time-popover [role="option"]').filter({ hasText: '16:30' }).click();
+  await original.getByRole('button', { name: 'Check availability' }).click();
+  await original.getByRole('tab', { name: 'Bikes' }).waitFor();
+  await original.getByLabel('Touring bike', { exact: true }).fill('1');
+  await original.getByRole('button', { name: 'Continue' }).click();
+
+  await original.getByRole('link', { name: 'detailed rental terms and cancellation policy' }).click();
+  await original.locator('#full-terms-dialog').getByText(terms, { exact: false }).waitFor();
+  await original.getByRole('button', { name: 'Close' }).click();
+
+  await original.getByLabel('Email address').fill('english-widget@example.test');
+  await original.getByLabel('Country calling code').selectOption('+44');
+  await original.getByLabel('Phone number').fill('7700 900123');
+  await original.getByLabel('Rider height (cm)', { exact: true }).fill('178');
+  await original.locator('#accept-terms').check();
+  await original.locator('#request-resume-link').check();
+
+  const [firstPopup] = await Promise.all([
+    original.waitForEvent('popup'),
+    original.getByRole('button', { name: 'Proceed to payment' }).click(),
   ]);
-  const message = await sent.json();
-  assert.equal(message.subject, 'Finish your bike booking');
-  assert.match(message.content, /24 hours/);
-  await original.close();
+  await firstPopup.close();
 
   app.advance(15);
+  await original.reload();
+  const resumeLinkEl = original.locator('#resume-message-link');
+  await resumeLinkEl.waitFor();
+  const resumeUrl = await resumeLinkEl.getAttribute('href');
+  await original.close();
+
   const renter = await browser.newPage();
   renter.setDefaultTimeout(5000);
-  await renter.goto(app.origin + message.resumeUrl);
+  await renter.goto(app.origin + resumeUrl);
   await renter.getByRole('button', { name: 'Confirm current selection' }).click();
   await renter.getByLabel('Email address').waitFor();
   assert.equal(await renter.getByLabel('Email address').inputValue(), 'english-widget@example.test');
-  await renter.getByLabel('Rider height (cm)', { exact: true }).fill('178');
-  await renter.getByLabel('I accept the rental terms').check();
+  assert.equal(await renter.getByLabel('Country calling code').inputValue(), '+44');
+  assert.equal(await renter.getByLabel('Phone number').inputValue(), '7700 900123');
+  assert.equal(await renter.getByLabel('Rider height (cm)', { exact: true }).inputValue(), '178');
+  await renter.locator('#accept-terms').check();
   const [popup] = await Promise.all([
-    renter.waitForEvent('popup'), renter.getByRole('button', { name: 'Pay', exact: true }).click(),
+    renter.waitForEvent('popup'),
+    renter.getByRole('button', { name: 'Proceed to payment', exact: true }).click(),
   ]);
   await popup.getByRole('button', { name: 'Simulate payment' }).click();
   const [confirmation] = await Promise.all([

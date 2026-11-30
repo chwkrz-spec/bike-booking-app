@@ -17,18 +17,19 @@ import { openShopManagement } from './shop-management.js';
 import { openCheckoutResumes } from './checkout-resume.js';
 import { openWidgets } from './widgets.js';
 import { openStaffAssisted, renterEmail, staffNoticeMinutes } from './staff-assisted.js';
-import { renterItem, renterShop, shopLanguages, validateLanguage } from './renter-language.js';
+import { renterItem, renterOfferItem, renterShop, shopLanguages, validateLanguage } from './renter-language.js';
 
 const holdDuration = 15 * 60 * 1000;
 const withdrawnTerms = 'English rental terms are no longer available.';
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+const internationalPhone = /^\+[1-9]\d{0,3}[\s-]+(?!0)[1-9][\d ()-]*$/;
 
 function renterDetails(input, bikeCount, phoneRequired) {
   const email = renterEmail(input.email);
   const phone = typeof input.phone === 'string' ? input.phone.trim() : '';
   const riderHeights = input.riderHeights === undefined ? [input.riderHeight] : input.riderHeights;
   const phoneDigits = phone.replace(/[^0-9]/g, '').length;
-  if ((phoneRequired || input.phone !== undefined) && (!/^\+?[0-9 ()-]+$/.test(phone) || phoneDigits < 7 || phoneDigits > 15)) {
+  if ((phoneRequired || input.phone !== undefined) && (!internationalPhone.test(phone) || phoneDigits < 7 || phoneDigits > 15)) {
     throw new OperationError(400, 'Podaj prawidłowy numer telefonu.');
   }
   if (!Array.isArray(riderHeights) || riderHeights.length !== bikeCount ||
@@ -157,22 +158,50 @@ export function openBooking({ databasePath, now, staffPassword, demoOwners }) {
   const storeLanguage = db.prepare('INSERT INTO checkout_languages VALUES (?, ?)');
   const languageOf = ({ id }) => checkoutLanguage.get(id)?.language ?? assisted.get(id)?.language ?? 'pl';
   const resumes = openCheckoutResumes(db, languageOf);
+  const timers = new Set();
+
+  function isPaymentSettled(checkoutId) {
+    const payment = checkoutPayment.get(checkoutId);
+    return Boolean(payment && simulator.verify(payment.id));
+  }
+
+  function flushResumes(time = now()) {
+    resumes.flush(time, isPaymentSettled);
+  }
+
+  function scheduleResumeFlush() {
+    const timer = setTimeout(() => {
+      timers.delete(timer);
+      try {
+        transaction(() => flushResumes(now()));
+      } catch {
+        // Baza mogła zostać zamknięta przed upływem licznika.
+      }
+    }, holdDuration);
+    timer.unref?.();
+    timers.add(timer);
+  }
 
   function describeCheckout(row, time, payment) {
     const link = assisted.get(row.id);
     const language = languageOf(row);
+    const resumeMessage = !link ? resumes.messageFor(row.id) : null;
+    const resumeRequested = !link && resumes.hasRequest(row.id);
     const summary = {
       ...checkoutSummary(row, time, payment),
       items: savedItems(row).map((item) => renterItem(item, language)),
       language,
       ...(link && { channel: 'staff' }),
+      ...(resumeRequested && { resumeRequested: true }),
+      ...(resumeMessage && { resumeMessage }),
     };
     if (summary.status !== 'held') return summary;
-    if (language === 'en' && !management.publicShop(row.shop_id).shop.termsEn) {
+    const { shop: currentShop } = management.publicShop(row.shop_id);
+    if (language === 'en' && !currentShop.termsEn) {
       return { ...summary, status: 'unavailable', reason: withdrawnTerms };
     }
-    const { terms, termsVersion } = policies.quote(row.shop_id, link ? 'staff' : 'widget', language);
-    return { ...summary, terms, termsVersion };
+    const { terms, termsVersion, policy } = policies.quote(row.shop_id, link ? 'staff' : 'widget', language);
+    return { ...summary, terms, termsVersion, policy, seller: renterShop(currentShop, language).seller };
   }
   const selectBooking = db.prepare('SELECT * FROM bookings WHERE payment_id = ?');
   const insertBooking = db.prepare('INSERT INTO bookings VALUES (?, ?, ?, ?)');
@@ -485,7 +514,21 @@ export function openBooking({ databasePath, now, staffPassword, demoOwners }) {
     const slot = calendar.selection(slotId, returnAt);
     if (!slot) throw new OperationError(400, 'Wybierz termin z aktualnej oferty.');
     const quantitiesFor = availability(shopId, inventory, time, settings.turnaroundBufferMinutes, excludeCheckoutId);
-    if (!available(selected, quantitiesFor(slot))) {
+    const quantities = quantitiesFor(slot);
+    if (!available(selected, quantities)) {
+      if (channel === 'widget') {
+        const names = selected
+          .filter(({ itemId, quantity }) => (quantities[itemId] ?? 0) < quantity)
+          .map(({ itemId }) => renterItem(inventory.find(({ id }) => id === itemId), language).name);
+        const error = new OperationError(
+          409,
+          language === 'en'
+            ? 'Selected quantity for: ' + names.join(', ') + ' exceeds availability for this time — reduce quantity.'
+            : 'Wybrana liczba sztuk dla: ' + names.join(', ') + ' przekracza dostępność w tym terminie — zmniejsz ilość.',
+        );
+        if (language === 'en') error.language = 'en';
+        throw error;
+      }
       throw new OperationError(409, 'Wybrany sprzęt jest już zajęty w tym terminie.');
     }
     const cart = pricingForPickup(calendar, slot.pickupAt, inventory).cart(slot.returnAt, selected);
@@ -523,7 +566,7 @@ export function openBooking({ databasePath, now, staffPassword, demoOwners }) {
 
   function offer(shopId, pickupAt, { channel = 'widget', language = 'pl', excludeCheckoutId } = {}) {
     const time = now();
-    const { shop: selectedShop, settings } = management.publicShop(shopId);
+    const { shop: selectedShop, settings, partnerId } = management.publicShop(shopId);
     validateLanguage(selectedShop, language);
     const calendar = bookingCalendar(settings, time, channel === 'staff' ? staffNoticeMinutes : undefined);
     const inventory = management.inventory(selectedShop.id);
@@ -549,12 +592,15 @@ export function openBooking({ databasePath, now, staffPassword, demoOwners }) {
         slots.push(slot);
       }
     }
-    const { terms, termsVersion } = policies.quote(selectedShop.id, channel, language);
+    const { terms, termsVersion, policy } = policies.quote(selectedShop.id, channel, language);
     let pricing;
     let quotedPickup;
-    const equipment = inventory.map((item) => renterItem(item, language));
+    const equipment = inventory.map((item) => (
+      channel === 'widget' ? renterOfferItem(item, language) : renterItem(item, language)
+    ));
     return {
       shop: { ...renterShop(selectedShop, language), terms, termsVersion },
+      ...(channel === 'widget' && { shops: management.publicShops(partnerId, language), policy }),
       category: { id: category.id, name: equipment.find(({ id }) => id === category.id).name },
       equipment,
       languages: shopLanguages(selectedShop),
@@ -565,8 +611,12 @@ export function openBooking({ databasePath, now, staffPassword, demoOwners }) {
           pricing = pricingForPickup(calendar, quotedPickup, inventory);
         }
         const totals = pricing.itemTotals(slot.returnAt);
+        const { availableQuantities, ...baseSlot } = slot;
         return {
-          ...slot,
+          ...baseSlot,
+          ...(channel === 'staff'
+            ? { availableQuantities }
+            : { availableItems: Object.fromEntries(Object.entries(availableQuantities).map(([id, qty]) => [id, qty > 0])) }),
           pickupAt: new Date(slot.pickupAt).toISOString(),
           returnAt: new Date(slot.returnAt).toISOString(),
           total: totals[category.id],
@@ -585,6 +635,7 @@ export function openBooking({ databasePath, now, staffPassword, demoOwners }) {
 
     const expired = current.deadline <= time;
     if (!simulator.verify(id)) return { status: checkoutSummary(current, time).status };
+    resumes.cancelRequest(current.id);
     const startedRefund = simulator.refund(id);
     const originalSlot = { pickupAt: current.pickup_at, returnAt: current.return_at };
     const canConfirm = () => {
@@ -776,8 +827,9 @@ export function openBooking({ databasePath, now, staffPassword, demoOwners }) {
     },
     offer,
     hold(selection) {
-      const { shopId, requestId, language = 'pl' } = selection;
+      const { shopId, requestId, replaceCheckoutId, language = 'pl' } = selection;
       validateRequestId(requestId);
+      if (replaceCheckoutId !== undefined) validateRequestId(replaceCheckoutId);
       if (typeof shopId !== 'string') throw new OperationError(400, 'Wybierz punkt i termin z aktualnej oferty.');
       return transaction(() => {
         const time = now();
@@ -787,33 +839,55 @@ export function openBooking({ databasePath, now, staffPassword, demoOwners }) {
           if (languageOf(retry) !== language) throw new OperationError(409, 'Ta próba dotyczy innego języka.');
           return describeCheckout(retry, time, checkoutPayment.get(retry.id));
         }
+        const targetPartner = management.publicShop(shopId).partnerId;
         validateLanguage(management.publicShop(shopId).shop, language);
-        return describeCheckout(reserveSelection(selection, time, { requestId, language }), time);
+        const previous = replaceCheckoutId ? selectCheckout.get(replaceCheckoutId) : null;
+        const canReplace = Boolean(
+          previous &&
+          !assisted.get(previous.id) &&
+          previous.status === 'held' &&
+          management.publicShop(previous.shop_id).partnerId === targetPartner,
+        );
+        const created = reserveSelection(selection, time, {
+          requestId, language, excludeCheckoutId: canReplace ? previous.id : undefined,
+        });
+        if (canReplace) {
+          replaceCheckout.run(previous.id);
+          resumes.replaceIfCurrent(previous.id, created.id);
+        }
+        return describeCheckout(created, time);
       });
     },
     checkout(id) {
-      return describeCheckout(checkout(id), now(), checkoutPayment.get(id));
-    },
-    issueResumeLink(id, input) {
-      if (typeof input.requestId !== 'string' || !uuid.test(input.requestId)) {
-        throw new OperationError(400, 'Nieprawidłowy identyfikator wysyłki.');
-      }
       return transaction(() => {
         const time = now();
-        const current = checkout(id);
-        if (assisted.get(id) || current.status !== 'held' || current.deadline <= time) {
-          throw new OperationError(409, 'Link można wysłać w trakcie wypełniania formularza.');
-        }
-        return resumes.issue(id, input, bikeCount(current), time, languageOf(current));
+        flushResumes(time);
+        return describeCheckout(checkout(id), time, checkoutPayment.get(id));
+      });
+    },
+    issueResumeLink() {
+      throw new OperationError(409, 'Link do dokończenia rezerwacji wysyła się automatycznie po nieopłaconym oknie płatności.');
+    },
+    resumeMessage(id) {
+      return transaction(() => {
+        flushResumes(now());
+        checkout(id);
+        const message = resumes.messageFor(id);
+        if (!message) throw new OperationError(404, 'Brak wysłanego linku do dokończenia rezerwacji.');
+        return message;
       });
     },
     resumeCheckout(token) {
-      const time = now();
-      return resumeState(resumes.read(token, time), time);
+      return transaction(() => {
+        const time = now();
+        flushResumes(time);
+        return resumeState(resumes.read(token, time), time);
+      });
     },
     confirmResumedSelection(token, { quoteVersion }) {
       return transaction(() => {
         const time = now();
+        flushResumes(time);
         const session = resumes.read(token, time);
         const view = resumeState(session, time, { rawItems: true });
         const current = view.checkout;
@@ -839,6 +913,7 @@ export function openBooking({ databasePath, now, staffPassword, demoOwners }) {
     startPayment(id, input) {
       return transaction(() => {
         const time = now();
+        flushResumes(time);
         const current = checkout(id);
         const payment = checkoutPayment.get(id);
         if (['confirmed', 'cancelled', 'no_show', 'refund_started', 'replaced'].includes(current.status)) return describeCheckout(current, time, payment);
@@ -854,25 +929,36 @@ export function openBooking({ databasePath, now, staffPassword, demoOwners }) {
         insertPayment.run(paymentId, id);
         startPayment.run(link ? current.deadline : time + holdDuration, email, phone, riderHeights[0], terms, time, id);
         recordHeights.run(JSON.stringify(riderHeights), id);
-        if (!link) resumes.save(id, { ...details, email, phone, riderHeights }, count);
+        if (!link) {
+          if (input.requestResumeLink === true) {
+            resumes.schedule(id, { ...details, email, phone, riderHeights }, count);
+            scheduleResumeFlush();
+          } else {
+            resumes.cancelRequest(id);
+            resumes.save(id, { ...details, email, phone, riderHeights }, count);
+          }
+        }
         return describeCheckout(checkout(id), time, { id: paymentId });
       });
     },
     paymentSession(id) {
-      const payment = simulator.get(id);
-      const current = checkout(payment.checkout_id);
-      const time = now();
-      const refund = simulator.refund(id);
-      return {
-        status: describeCheckout(current, time).status,
-        total: current.total,
-        language: languageOf(current),
-        currency: 'PLN',
-        expiresAt: new Date(current.deadline).toISOString(),
-        serverTime: new Date(time).toISOString(),
-        ...(assisted.get(current.id) && { checkoutUrl: assisted.checkoutUrl(current.id) }),
-        ...(refund && { refund }),
-      };
+      return transaction(() => {
+        const payment = simulator.get(id);
+        const current = checkout(payment.checkout_id);
+        const time = now();
+        flushResumes(time);
+        const refund = simulator.refund(id);
+        return {
+          status: describeCheckout(current, time).status,
+          total: current.total,
+          language: languageOf(current),
+          currency: 'PLN',
+          expiresAt: new Date(current.deadline).toISOString(),
+          serverTime: new Date(time).toISOString(),
+          ...(assisted.get(current.id) && { checkoutUrl: assisted.checkoutUrl(current.id) }),
+          ...(refund && { refund }),
+        };
+      });
     },
     simulatePayment(id, input) {
       return transaction(() => simulator.pay(id, now(), input));
@@ -1022,6 +1108,8 @@ export function openBooking({ databasePath, now, staffPassword, demoOwners }) {
         }));
     },
     close() {
+      for (const timer of timers) clearTimeout(timer);
+      timers.clear();
       db.close();
     },
   };
