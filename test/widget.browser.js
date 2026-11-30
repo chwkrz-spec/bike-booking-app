@@ -18,6 +18,21 @@ test('Gość przechodzi 4 kroki akordeonu, widzi skrócone i pełne warunki oraz
   assert.match(await sellerBar.textContent(), /NIP 0000000000/);
   assert.doesNotMatch(await sellerBar.textContent(), /Przykładowa/);
 
+  // Krok 1: odbiór i zwrot obok siebie w poziomie dokładnie przy 496 px (31rem) oraz przewijana lista godzin co 30 minut
+  await page.setViewportSize({ width: 496, height: 800 });
+  const [pickupBox, returnBox] = await Promise.all([
+    page.locator('#pickup-date-btn').boundingBox(),
+    page.locator('#return-date-btn').boundingBox(),
+  ]);
+  assert.equal(Math.abs(pickupBox.y - returnBox.y) < 8, true);
+  assert.equal(pickupBox.x < returnBox.x, true);
+
+  await page.locator('#pickup-time-btn').click();
+  const timePopover = page.locator('#pickup-time-popover');
+  await timePopover.waitFor({ state: 'visible' });
+  assert.equal(await timePopover.locator('[role="option"][aria-selected="true"]').count(), 1);
+  await timePopover.locator('[role="option"][aria-selected="true"]').click();
+
   // Krok 1: sprawdzenie dostępności dla domyślnego terminu
   await page.getByRole('button', { name: 'Sprawdź dostępność' }).click();
 
@@ -41,10 +56,20 @@ test('Gość przechodzi 4 kroki akordeonu, widzi skrócone i pełne warunki oraz
   assert.equal(await deadline.getAttribute('datetime'), '2027-01-15T13:18:00.000Z');
 
   await page.getByLabel('Adres e-mail').fill('pilot@example.test');
-  assert.equal(await page.getByLabel('Numer kierunkowy kraju').inputValue(), '+48');
+  const phonePrefix = page.getByLabel('Numer kierunkowy kraju');
+  assert.equal(await phonePrefix.inputValue(), '+48');
+  const prefixBox = await page.locator('.phone-prefix-wrap').boundingBox();
+  assert.equal(prefixBox.width < 90, true);
+  assert.match(await phonePrefix.locator('option[value="+48"]').textContent(), /\+48\s+Polska/);
   await page.getByLabel('Numer telefonu').fill('0500 123 456');
   assert.equal(await page.getByLabel('Numer telefonu').inputValue(), '500 123 456');
-  await page.getByLabel('Wzrost uczestnika (cm)').fill('176');
+
+  assert.equal(await page.locator('#prototype-switcher').count(), 0);
+  assert.match(await page.locator('#step-2-summary-text').textContent(), /Rower turystyczny × 1 · 20,00\sPLN/);
+  const heightsGroup = page.getByRole('group', { name: 'Wzrost uczestników' });
+  await heightsGroup.waitFor();
+  assert.match(await heightsGroup.locator('.bike-category-header').textContent(), /Rower turystyczny.*1 szt\./);
+  await heightsGroup.getByLabel('Uczestnik 1', { exact: true }).fill('176');
 
   await page.getByText('Skrócone warunki najmu i dane sprzedawcy').click();
   await page.locator('#terms-summary-details').getByText(/ul\. Przykładowa 1, 00-001 Warszawa/).waitFor();

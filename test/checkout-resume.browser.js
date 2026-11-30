@@ -17,7 +17,7 @@ test('Po zaznaczeniu pola wyboru i 15 minutach bez zapłaty gość wznawia rezer
   await original.getByLabel('Numer kierunkowy kraju').selectOption('+49');
   await original.getByLabel('Numer telefonu').fill('0151 234 5678');
   assert.equal(await original.getByLabel('Numer telefonu').inputValue(), '151 234 5678');
-  await original.getByLabel('Wzrost uczestnika (cm)').fill('181');
+  await original.getByLabel('Uczestnik 1', { exact: true }).fill('181');
   await original.locator('#accept-terms').check();
   await original.locator('#request-resume-link').check();
 
@@ -43,6 +43,6 @@ test('Po zaznaczeniu pola wyboru i 15 minutach bez zapłaty gość wznawia rezer
   assert.equal(await resumed.getByLabel('Adres e-mail').inputValue(), 'powrot@example.test');
   assert.equal(await resumed.getByLabel('Numer kierunkowy kraju').inputValue(), '+49');
   assert.equal(await resumed.getByLabel('Numer telefonu').inputValue(), '151 234 5678');
-  assert.equal(await resumed.getByLabel('Wzrost uczestnika (cm)').inputValue(), '181');
+  assert.equal(await resumed.getByLabel('Uczestnik 1', { exact: true }).inputValue(), '181');
   assert.equal(await resumed.locator('#hold-deadline').getAttribute('datetime'), '2027-01-15T13:33:00.000Z');
 });

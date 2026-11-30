@@ -62,7 +62,10 @@ test('Widget booking keeps English through delayed private resume, simulated pay
   await original.getByLabel('Email address').fill('english-widget@example.test');
   await original.getByLabel('Country calling code').selectOption('+44');
   await original.getByLabel('Phone number').fill('7700 900123');
-  await original.getByLabel('Rider height (cm)', { exact: true }).fill('178');
+  const heightsGroup = original.getByRole('group', { name: 'Rider heights' });
+  await heightsGroup.waitFor();
+  assert.match(await heightsGroup.locator('.bike-category-header').textContent(), /Touring bike.*1 bike/);
+  await original.getByLabel('Rider 1', { exact: true }).fill('178');
   await original.locator('#accept-terms').check();
   await original.locator('#request-resume-link').check();
 
@@ -87,7 +90,8 @@ test('Widget booking keeps English through delayed private resume, simulated pay
   assert.equal(await renter.getByLabel('Email address').inputValue(), 'english-widget@example.test');
   assert.equal(await renter.getByLabel('Country calling code').inputValue(), '+44');
   assert.equal(await renter.getByLabel('Phone number').inputValue(), '7700 900123');
-  assert.equal(await renter.getByLabel('Rider height (cm)', { exact: true }).inputValue(), '178');
+  assert.match(await renter.getByRole('group', { name: 'Rider heights' }).locator('.bike-category-header').textContent(), /Touring bike.*1 bike/);
+  assert.equal(await renter.getByLabel('Rider 1', { exact: true }).inputValue(), '178');
   await renter.locator('#accept-terms').check();
   const [popup] = await Promise.all([
     renter.waitForEvent('popup'),

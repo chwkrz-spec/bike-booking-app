@@ -169,7 +169,7 @@ export function openBooking({ databasePath, now, staffPassword, demoOwners }) {
     resumes.flush(time, isPaymentSettled);
   }
 
-  function scheduleResumeFlush() {
+  function scheduleResumeFlush(delayMs = holdDuration) {
     const timer = setTimeout(() => {
       timers.delete(timer);
       try {
@@ -177,9 +177,12 @@ export function openBooking({ databasePath, now, staffPassword, demoOwners }) {
       } catch {
         // Baza mogła zostać zamknięta przed upływem licznika.
       }
-    }, holdDuration);
+    }, Math.max(0, delayMs));
     timer.unref?.();
     timers.add(timer);
+  }
+  for (const deadline of resumes.pendingDeadlines()) {
+    scheduleResumeFlush(deadline - now());
   }
 
   function describeCheckout(row, time, payment) {
@@ -494,10 +497,10 @@ export function openBooking({ databasePath, now, staffPassword, demoOwners }) {
     return { ...state, total, revision, quoteVersion, priceDifference: total - row.total, canApprove: total === row.total };
   }
 
-  function persistHold({ shopId, pickupAt, returnAt, total, items }, time, { requestId, channel, language }) {
+  function persistHold({ shopId, pickupAt, returnAt, total, items }, time, { requestId, channel, language, deadline }) {
     const id = randomUUID();
     const firstBike = items.find(({ kind }) => kind === 'bike').itemId;
-    insertCheckout.run(id, requestId ?? null, shopId, firstBike, pickupAt, returnAt, total, time + holdDuration);
+    insertCheckout.run(id, requestId ?? null, shopId, firstBike, pickupAt, returnAt, total, deadline ?? (time + holdDuration));
     insertCart.run(id, JSON.stringify(items));
     if (language !== 'pl') storeLanguage.run(id, language);
     policies.rememberInitialTerms(id, shopId, channel, language);
@@ -505,7 +508,7 @@ export function openBooking({ databasePath, now, staffPassword, demoOwners }) {
   }
 
   function reserveSelection({ shopId, categoryId, slotId, returnAt, items }, time, {
-    requestId, channel = 'widget', excludeCheckoutId, language = 'pl',
+    requestId, channel = 'widget', excludeCheckoutId, language = 'pl', deadline,
   } = {}) {
     const inventory = management.inventory(shopId);
     const selected = selectionItems(items, categoryId, inventory);
@@ -533,7 +536,7 @@ export function openBooking({ databasePath, now, staffPassword, demoOwners }) {
     }
     const cart = pricingForPickup(calendar, slot.pickupAt, inventory).cart(slot.returnAt, selected);
     const total = cart.reduce((sum, item) => sum + item.quantity * item.unitTotal, 0);
-    return persistHold({ shopId, ...slot, total, items: cart }, time, { requestId, channel, language });
+    return persistHold({ shopId, ...slot, total, items: cart }, time, { requestId, channel, language, deadline });
   }
 
   function staffPaymentLink(shopId, id) {
@@ -570,7 +573,17 @@ export function openBooking({ databasePath, now, staffPassword, demoOwners }) {
     validateLanguage(selectedShop, language);
     const calendar = bookingCalendar(settings, time, channel === 'staff' ? staffNoticeMinutes : undefined);
     const inventory = management.inventory(selectedShop.id);
-    const quantitiesFor = availability(selectedShop.id, inventory, time, settings.turnaroundBufferMinutes, excludeCheckoutId);
+    const excludedRow = excludeCheckoutId && uuid.test(excludeCheckoutId) ? selectCheckout.get(excludeCheckoutId) : null;
+    const validExcludeId = channel === 'staff'
+      ? excludeCheckoutId
+      : (excludedRow &&
+         !assisted.get(excludedRow.id) &&
+         excludedRow.status === 'held' &&
+         excludedRow.deadline > time &&
+         management.publicShop(excludedRow.shop_id).partnerId === partnerId
+        ? excludedRow.id
+        : undefined);
+    const quantitiesFor = availability(selectedShop.id, inventory, time, settings.turnaroundBufferMinutes, validExcludeId);
     const bikes = inventory.filter(({ kind }) => kind === 'bike');
     const withAvailability = (slot) => slot && { ...slot, availableQuantities: quantitiesFor(slot) };
     const hasBike = (slot) => slot && bikes.some(({ id }) => slot.availableQuantities[id] > 0);
@@ -846,10 +859,14 @@ export function openBooking({ databasePath, now, staffPassword, demoOwners }) {
           previous &&
           !assisted.get(previous.id) &&
           previous.status === 'held' &&
+          previous.deadline > time &&
           management.publicShop(previous.shop_id).partnerId === targetPartner,
         );
         const created = reserveSelection(selection, time, {
-          requestId, language, excludeCheckoutId: canReplace ? previous.id : undefined,
+          requestId,
+          language,
+          excludeCheckoutId: canReplace ? previous.id : undefined,
+          deadline: canReplace ? previous.deadline : undefined,
         });
         if (canReplace) {
           replaceCheckout.run(previous.id);

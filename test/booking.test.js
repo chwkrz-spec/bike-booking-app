@@ -14,6 +14,7 @@ test('Gość wybiera dostępny termin, widzi cenę i sprzedawcę, a potwierdzeni
   assert.equal(offer.body.currency, 'PLN');
   assert.equal(offer.body.slots[0].total, 2000);
   assert.equal(offer.body.slots[0].availableQuantities, undefined);
+  assert.equal(offer.body.equipment.every((item) => item.quantity === undefined), true);
   assert.equal(offer.body.slots[0].availableItems[offer.body.category.id], true);
   assert.deepEqual(offer.body.shops, [{ id: 'warszawa-demo', name: 'Warszawa – punkt pokazowy' }]);
 
@@ -29,12 +30,19 @@ test('Gość wybiera dostępny termin, widzi cenę i sprzedawcę, a potwierdzeni
   assert.doesNotMatch(overStock.body.error, /\d/);
   assert.equal((await app.request(`/api/checkouts/${hold.body.id}`)).body.expiresAt, hold.body.expiresAt);
 
+  app.advance(5);
+  const offerForHolder = await app.request(`/api/offer?excludeCheckoutId=${hold.body.id}`);
+  assert.equal(offerForHolder.body.slots[0].availableItems[offer.body.category.id], true);
+  const offerForOther = await app.request('/api/offer');
+  assert.equal(offerForOther.body.slots[0].availableItems[offer.body.category.id], false);
+
   const replaced = await app.request('/api/checkouts', {
     method: 'POST',
     body: { ...selection, replaceCheckoutId: hold.body.id },
   });
   assert.equal(replaced.status, 201);
   assert.notEqual(replaced.body.id, hold.body.id);
+  assert.equal(replaced.body.expiresAt, hold.body.expiresAt);
   assert.equal((await app.request(`/api/checkouts/${hold.body.id}`)).body.status, 'replaced');
 });
 

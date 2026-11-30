@@ -15,6 +15,7 @@ const draftKey = 'bike-checkout-draft' + scope;
 const languageKey = 'bike-checkout-language' + scope;
 const languagePicker = get('renter-language');
 const phonePrefixSelect = get('phone-prefix');
+const phonePrefixDisplay = get('phone-prefix-display');
 const phoneInput = get('phone');
 const termsDialog = get('full-terms-dialog');
 
@@ -50,18 +51,45 @@ let shownTermsVersion;
 let pendingQuote;
 let draftTimer;
 
+function syncPhonePrefixDisplay() {
+  phonePrefixDisplay.textContent = phonePrefixSelect.value || '+48';
+}
+
 function populateCountryPrefixes() {
   const current = phonePrefixSelect.value || '+48';
-  phonePrefixSelect.replaceChildren(...COUNTRY_CALLING_CODES.map(({ dial, pl, en }) => {
-    const label = `${dial} ${language === 'en' ? en.trim() : pl}`;
-    return new Option(label, dial);
-  }));
-  if ([...phonePrefixSelect.options].some((opt) => opt.value === current)) {
+  const selectedIso = phonePrefixSelect.selectedOptions[0]?.dataset.iso;
+  const triggerBtn = document.createElement('button');
+  triggerBtn.type = 'button';
+  triggerBtn.className = 'phone-prefix-trigger';
+  triggerBtn.append(document.createElement('selectedcontent'));
+
+  const options = COUNTRY_CALLING_CODES.map(({ iso, dial, pl, en }) => {
+    const opt = document.createElement('option');
+    opt.value = dial;
+    opt.dataset.iso = iso;
+    const dialSpan = document.createElement('span');
+    dialSpan.className = 'dial-code';
+    dialSpan.textContent = dial;
+    const nameSpan = document.createElement('span');
+    nameSpan.className = 'country-name';
+    nameSpan.textContent = ' ' + (language === 'en' ? en.trim() : pl);
+    opt.append(dialSpan, nameSpan);
+    return opt;
+  });
+
+  phonePrefixSelect.replaceChildren(triggerBtn, ...options);
+  const isoOption = selectedIso && [...phonePrefixSelect.options].find((opt) => opt.dataset.iso === selectedIso);
+  if (isoOption) {
+    isoOption.selected = true;
+  } else if ([...phonePrefixSelect.options].some((opt) => opt.value === current)) {
     phonePrefixSelect.value = current;
   } else {
     phonePrefixSelect.value = '+48';
   }
+  syncPhonePrefixDisplay();
 }
+
+phonePrefixSelect.addEventListener('change', syncPhonePrefixDisplay);
 
 function useLanguage(value) {
   language = value === 'en' ? 'en' : 'pl';
@@ -107,8 +135,6 @@ function updateAccordionSummaries() {
   }
 }
 
-// View states: 'dates' (Step 1), 'equipment' (Step 2), 'details' (Step 3),
-// 'payment-pending' / 'resume-dispatched' / 'confirmation' (Step 4), 'resume-reconfirm', or null
 function showStep(step) {
   closePopovers();
   get('loading').hidden = true;
@@ -125,7 +151,6 @@ function showStep(step) {
 
   const step4Active = ['payment-pending', 'resume-dispatched', 'confirmation'].includes(step);
 
-  // Step 1
   const step1Done = step === 'equipment' || step === 'details' || step4Active;
   get('step-1-summary').hidden = !step1Done;
   get('edit-step-1').hidden = step4Active;
@@ -133,7 +158,6 @@ function showStep(step) {
   get('step-1-body').hidden = step !== 'dates';
   setSectionState('acc-step-1', step === 'dates' ? 'active' : 'done');
 
-  // Step 2
   const step2Done = step === 'details' || step4Active;
   get('step-2-summary').hidden = !step2Done;
   get('edit-step-2').hidden = step4Active;
@@ -141,11 +165,9 @@ function showStep(step) {
   get('selection').hidden = step !== 'equipment';
   setSectionState('acc-step-2', step === 'equipment' ? 'active' : step === 'dates' ? 'muted' : 'done');
 
-  // Step 3
   get('step-3-body').hidden = step !== 'details';
   setSectionState('acc-step-3', step === 'details' ? 'active' : step4Active ? 'done' : 'muted');
 
-  // Step 4
   get('step-4-body').hidden = !step4Active;
   get('payment-pending').hidden = step !== 'payment-pending';
   get('resume-dispatched').hidden = step !== 'resume-dispatched';
@@ -243,25 +265,31 @@ function renderCalendarPopover(popoverId, availableDatesSet, selectedIsoInstant,
   panel.replaceChildren(header, weekdays, grid);
 }
 
+// Vertical scrollable 30-min time dropdown list (auto-scrolls active time into view)
 function renderTimePopover(popoverId, entries, selectedValue, onPickValue) {
   const panel = get(popoverId);
-  const grid = document.createElement('div');
-  grid.className = 'time-grid';
+  const list = document.createElement('div');
+  list.className = 'time-scroll-list';
+  let activeOption = null;
+
   for (const { value, label } of entries) {
-    const chip = document.createElement('button');
-    chip.type = 'button';
-    chip.className = 'time-chip' + (value === selectedValue ? ' is-selected' : '');
-    chip.setAttribute('role', 'option');
-    chip.setAttribute('aria-selected', String(value === selectedValue));
-    chip.textContent = label;
-    chip.addEventListener('click', (event) => {
+    const row = document.createElement('button');
+    row.type = 'button';
+    const selected = value === selectedValue;
+    row.className = 'time-row-option' + (selected ? ' is-selected' : '');
+    row.setAttribute('role', 'option');
+    row.setAttribute('aria-selected', String(selected));
+    row.textContent = label;
+    row.addEventListener('click', (event) => {
       event.stopPropagation();
       closePopovers();
       onPickValue(value);
     });
-    grid.append(chip);
+    if (selected) activeOption = row;
+    list.append(row);
   }
-  panel.replaceChildren(grid);
+  panel.replaceChildren(list);
+  return activeOption;
 }
 
 function openPopover(popoverId, btnId, initialInstant, renderFn) {
@@ -274,10 +302,14 @@ function openPopover(popoverId, btnId, initialInstant, renderFn) {
     const [y, m] = warsawDateKey(initialInstant).split('-').map(Number);
     calendarView = { year: y, month: m - 1 };
   }
-  renderFn();
-  get(popoverId).hidden = false;
+  const activeElement = renderFn();
+  const panel = get(popoverId);
+  panel.hidden = false;
   get(btnId).setAttribute('aria-expanded', 'true');
   openPopoverId = popoverId;
+  if (activeElement && typeof activeElement.scrollIntoView === 'function') {
+    activeElement.scrollIntoView({ block: 'center' });
+  }
 }
 
 function applyGroupFilter() {
@@ -395,6 +427,7 @@ function offerPath(pickupAt, requestedLanguage = language) {
   if (widget.shopId) params.set('shopId', widget.shopId);
   if (pickupAt) params.set('pickupAt', pickupAt);
   if (requestedLanguage === 'en') params.set('language', requestedLanguage);
+  if (activeId && !resumeApi) params.set('excludeCheckoutId', activeId);
   return widget.apiPrefix + '/offer?' + params;
 }
 
@@ -518,26 +551,75 @@ function details() {
   };
 }
 
+function createCmInputBox(index, currentValue = '') {
+  const group = document.createElement('div');
+  group.className = 'cm-input-group';
+  const input = document.createElement('input');
+  input.id = 'height-' + index;
+  input.name = 'riderHeight';
+  input.type = 'number';
+  input.min = '50';
+  input.max = '250';
+  input.step = '1';
+  input.placeholder = '175';
+  input.required = true;
+  if (currentValue !== undefined && currentValue !== null && currentValue !== '') {
+    input.value = String(currentValue);
+  }
+  const unit = document.createElement('span');
+  unit.className = 'cm-unit';
+  unit.setAttribute('aria-hidden', 'true');
+  unit.textContent = 'cm';
+  group.append(input, unit);
+  return group;
+}
+
+// Renders Rider Heights grouped vertically under one card per selected Bike Category
 function renderHeightFields(items) {
-  const bikes = items.filter(({ kind }) => kind === 'bike').flatMap(({ name, quantity }) =>
-    Array.from({ length: quantity }, (_, index) => name + ' ' + (index + 1)));
-  get('rider-heights').replaceChildren(...bikes.map((bike, index) => {
-    const field = document.createElement('div');
-    const label = document.createElement('label');
-    const input = document.createElement('input');
-    label.textContent = bikes.length === 1
-      ? t('Wzrost uczestnika (cm)', 'Rider height (cm)')
-      : t('Wzrost uczestnika — ', 'Rider height — ') + bike + ' (cm)';
-    label.htmlFor = input.id = 'height-' + index;
-    input.name = 'riderHeight';
-    input.type = 'number';
-    input.min = '50';
-    input.max = '250';
-    input.step = '1';
-    input.required = true;
-    field.append(label, input);
-    return field;
-  }));
+  const container = get('rider-heights');
+  const existingValues = Array.from(container.querySelectorAll('input'), (el) => el.value);
+  const bikeGroups = items.filter(({ kind, quantity }) => kind === 'bike' && quantity > 0);
+  container.closest('fieldset').hidden = bikeGroups.length === 0;
+
+  let globalIdx = 0;
+  const cards = bikeGroups.map(({ name, quantity }) => {
+    const card = document.createElement('div');
+    card.className = 'bike-category-card';
+    const header = document.createElement('div');
+    header.className = 'bike-category-header';
+    const title = document.createElement('span');
+    title.textContent = name;
+    const countBadge = document.createElement('span');
+    countBadge.textContent = language === 'en'
+      ? (quantity === 1 ? '1 bike' : `${quantity} bikes`)
+      : `${quantity} szt.`;
+    header.append(title, countBadge);
+
+    const rows = document.createElement('div');
+    rows.className = 'bike-category-rows';
+    for (let i = 0; i < quantity; i += 1) {
+      const riderNumber = globalIdx + 1;
+      const row = document.createElement('div');
+      row.className = 'rider-row';
+      const left = document.createElement('div');
+      left.className = 'rider-row-left';
+      const numBadge = document.createElement('span');
+      numBadge.className = 'rider-num-badge';
+      numBadge.setAttribute('aria-hidden', 'true');
+      numBadge.textContent = `#${riderNumber}`;
+      const label = document.createElement('label');
+      label.htmlFor = 'height-' + globalIdx;
+      label.textContent = t(`Uczestnik ${riderNumber}`, `Rider ${riderNumber}`);
+      left.append(numBadge, label);
+
+      row.append(left, createCmInputBox(globalIdx, existingValues[globalIdx]));
+      rows.append(row);
+      globalIdx += 1;
+    }
+    card.append(header, rows);
+    return card;
+  });
+  container.replaceChildren(...cards);
 }
 
 function restoreDraft() {
@@ -550,6 +632,7 @@ function restoreDraft() {
   } else {
     phonePrefixSelect.value = '+48';
   }
+  syncPhonePrefixDisplay();
   phoneInput.value = subscriber;
   get('accept-terms').checked = Boolean(draft.acceptedTerms) && draft.termsVersion === shownTermsVersion;
   get('request-resume-link').checked = Boolean(draft.requestResumeLink);
@@ -567,6 +650,7 @@ function clearCheckout() {
   clearTimeout(draftTimer);
   get('details').reset();
   phonePrefixSelect.value = '+48';
+  syncPhonePrefixDisplay();
 }
 
 async function syncFormSelectionFromCheckout(checkout) {
@@ -709,7 +793,7 @@ async function confirmSelection(attempt, previousStep = 'equipment') {
   }
 }
 
-// Popover interactions for Step 1 split date & 30-min time controls
+// Popover interactions for Step 1 split date & 30-min scrollable time controls
 get('pickup-date-btn').addEventListener('click', (event) => {
   event.stopPropagation();
   if (!offer?.slots.length) return;
@@ -734,14 +818,14 @@ get('pickup-time-btn').addEventListener('click', (event) => {
   const daySlots = offer.slots
     .filter(({ pickupAt }) => warsawDateKey(pickupAt) === currentKey)
     .map(({ id, pickupAt }) => ({ value: id, label: formatTimeOnly(pickupAt) }));
-  openPopover('pickup-time-popover', 'pickup-time-btn', selectedPickupId, () => {
+  openPopover('pickup-time-popover', 'pickup-time-btn', selectedPickupId, () => (
     renderTimePopover('pickup-time-popover', daySlots, selectedPickupId, async (pickedId) => {
       if (pickedId !== selectedPickupId) {
         selectedPickupId = pickedId;
         await loadReturns(selectedReturnAt);
       }
-    });
-  });
+    })
+  ));
 });
 
 get('return-date-btn').addEventListener('click', (event) => {
@@ -769,8 +853,8 @@ get('return-time-btn').addEventListener('click', (event) => {
   const dayReturns = returns
     .filter(({ returnAt }) => warsawDateKey(returnAt) === currentKey)
     .map(({ returnAt }) => ({ value: returnAt, label: formatTimeOnly(returnAt) }));
-  openPopover('return-time-popover', 'return-time-btn', selectedReturnAt, (
-    () => renderTimePopover('return-time-popover', dayReturns, selectedReturnAt, (pickedReturnAt) => {
+  openPopover('return-time-popover', 'return-time-btn', selectedReturnAt, () => (
+    renderTimePopover('return-time-popover', dayReturns, selectedReturnAt, (pickedReturnAt) => {
       selectedReturnAt = pickedReturnAt;
       updateDateTimeButtons();
       showPrice();
@@ -879,7 +963,6 @@ get('equipment').addEventListener('input', (event) => {
   showPrice();
 });
 
-// Step 2 -> Step 3 ("Kontynuuj": starts 15-minute Checkout Hold, or reuses/replaces existing session hold)
 get('selection').addEventListener('submit', async (event) => {
   event.preventDefault();
   const button = event.submitter ?? confirmButton;
@@ -891,7 +974,6 @@ get('selection').addEventListener('submit', async (event) => {
     const returnAt = selectedReturnAt;
     const items = selectedItems().filter(({ quantity }) => quantity > 0).map(({ itemId, quantity }) => ({ itemId, quantity }));
 
-    // If Renter went back from Step 3 and made zero changes while hold is still active, preserve the active 15-minute hold!
     if (activeId && activeHoldSnapshot &&
         activeHoldSnapshot.id === activeId &&
         activeHoldSnapshot.shopId === offer.shop.id &&
@@ -951,7 +1033,6 @@ get('resume-confirm').addEventListener('click', async (event) => {
   }
 });
 
-// Step 3 -> Step 4 ("Przejdź do płatności")
 get('details').addEventListener('submit', async (event) => {
   event.preventDefault();
   const subscriber = stripLeadingZeros(phoneInput.value).trim();

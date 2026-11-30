@@ -69,12 +69,20 @@ test('Po nieopłaconych 15 minutach link działa 24h od wysłania, wymaga potwie
   const app = await startTestApp(t);
   const checkout = await begin(app);
   app.advance(3);
-  const message = await expireIntoResumeLink(app, checkout);
+  const payment = await post(app, checkoutPath(checkout) + '/payment', renterDetails);
+  assert.equal(payment.status, 200);
+  assert.equal(payment.body.resumeRequested, true);
+  assert.equal((await app.request(checkoutPath(checkout) + '/resume-message')).status, 404);
+  // Nawet jeśli odpytanie/wysyłka nastąpi 4 minuty po upływie 15-minutowego okna, link działa pełne 24h od wysłania
+  app.advance(19);
+  const messageResponse = await app.request(checkoutPath(checkout) + '/resume-message');
+  assert.equal(messageResponse.status, 200);
+  const message = messageResponse.body;
   assert.equal(message.to, renterDetails.email);
   assert.match(message.resumeUrl, /^\/checkout-resume\/[a-zA-Z0-9_-]{43}$/);
   assert.match(message.subject, /dokończ/i);
   assert.ok(message.content.includes(message.resumeUrl));
-  assert.equal(message.expiresAt, '2027-01-16T13:21:00.000Z');
+  assert.equal(message.expiresAt, '2027-01-16T13:25:00.000Z');
 
   const path = privateApi(message);
   const before = await app.request(path);
@@ -93,7 +101,7 @@ test('Po nieopłaconych 15 minutach link działa 24h od wysłania, wymaga potwie
   assert.deepEqual(attempts.map(({ status }) => status), [200, 200]);
   assert.equal(attempts[0].body.checkout.id, attempts[1].body.checkout.id);
   assert.notEqual(attempts[0].body.checkout.id, checkout.id);
-  assert.equal(attempts[0].body.checkout.expiresAt, '2027-01-15T13:36:00.000Z');
+  assert.equal(attempts[0].body.checkout.expiresAt, '2027-01-15T13:40:00.000Z');
   assert.equal(attempts[0].body.draft.email, renterDetails.email);
   assert.equal(attempts[0].body.draft.phone, renterDetails.phone);
   assert.deepEqual(attempts[0].body.draft.riderHeights, [179]);

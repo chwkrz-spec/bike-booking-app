@@ -271,7 +271,8 @@ export function createApp({
       if (method === 'GET' && widgetOffer) {
         const shopId = widgets.selectedShop(widgetOffer[1], url.searchParams.get('shopId'));
         const language = url.searchParams.get('language') ?? undefined;
-        return json(response, 200, booking.offer(shopId, url.searchParams.get('pickupAt') ?? undefined, { language }));
+        const excludeCheckoutId = url.searchParams.get('excludeCheckoutId') ?? undefined;
+        return json(response, 200, booking.offer(shopId, url.searchParams.get('pickupAt') ?? undefined, { language, excludeCheckoutId }));
       }
       const widgetCheckout = path.match(/^\/api\/widgets\/([\w-]+)\/checkouts$/);
       if (method === 'POST' && widgetCheckout) {
@@ -282,7 +283,10 @@ export function createApp({
       if (method === 'GET' && path === '/api/offer') {
         return json(response, 200, booking.offer(
           url.searchParams.get('shopId') ?? undefined, url.searchParams.get('pickupAt') ?? undefined,
-          { language: url.searchParams.get('language') ?? undefined },
+          {
+            language: url.searchParams.get('language') ?? undefined,
+            excludeCheckoutId: url.searchParams.get('excludeCheckoutId') ?? undefined,
+          },
         ));
       }
       if (method === 'POST' && path === '/api/checkouts') return json(response, 201, booking.hold(await body(request)));

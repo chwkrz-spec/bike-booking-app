@@ -64,6 +64,11 @@ export function openCheckoutResumes(db, languageOf) {
     JOIN checkout_resume_sessions s ON s.id = r.session_id
     WHERE c.deadline <= ?
   `);
+  const pendingDeadlines = db.prepare(`
+    SELECT c.deadline
+    FROM checkout_resume_requests r
+    JOIN checkouts c ON c.id = r.checkout_id
+  `);
   const selectMessage = db.prepare('SELECT * FROM checkout_resume_messages WHERE session_id = ? AND request_id = ?');
   const selectByRequest = db.prepare('SELECT * FROM checkout_resume_messages WHERE request_id = ?');
   const insertMessage = db.prepare('INSERT INTO checkout_resume_messages VALUES (?, ?, ?, ?, ?)');
@@ -102,9 +107,12 @@ export function openCheckoutResumes(db, languageOf) {
           row.session_id,
           requestKey,
           draft.email,
-          row.deadline + linkLifetime,
+          time + linkLifetime,
         );
       }
+    },
+    pendingDeadlines() {
+      return pendingDeadlines.all().map(({ deadline }) => deadline);
     },
     messageFor(checkoutId) {
       const link = selectByRequest.get('expiry:' + checkoutId);
