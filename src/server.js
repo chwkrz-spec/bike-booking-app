@@ -9,6 +9,7 @@ import { OperationError } from './operation-error.js';
 const assets = new Map([
   ['/assets/styles.css', ['styles.css', 'text/css']],
   ['/assets/common.js', ['common.js', 'text/javascript']],
+  ['/assets/country-codes.js', ['country-codes.js', 'text/javascript']],
   ['/assets/renter-language.js', ['renter-language.js', 'text/javascript']],
   ['/assets/widget.js', ['widget.js', 'text/javascript']],
   ['/assets/widget-context.js', ['widget-context.js', 'text/javascript']],
@@ -246,6 +247,10 @@ export function createApp({
       if (method === 'POST' && resumeLink) {
         return json(response, 201, booking.issueResumeLink(resumeLink[1], await body(request)));
       }
+      const resumeMessage = path.match(/^\/api\/checkouts\/([\w-]+)\/resume-message$/);
+      if (method === 'GET' && resumeMessage) {
+        return json(response, 200, booking.resumeMessage(resumeMessage[1]));
+      }
       const resumeCheckout = path.match(/^\/api\/checkout-resume\/([\w-]+)(\/confirm)?$/);
       if (method === 'GET' && resumeCheckout && !resumeCheckout[2]) {
         return json(response, 200, booking.resumeCheckout(resumeCheckout[1]));
@@ -266,7 +271,8 @@ export function createApp({
       if (method === 'GET' && widgetOffer) {
         const shopId = widgets.selectedShop(widgetOffer[1], url.searchParams.get('shopId'));
         const language = url.searchParams.get('language') ?? undefined;
-        return json(response, 200, booking.offer(shopId, url.searchParams.get('pickupAt') ?? undefined, { language }));
+        const excludeCheckoutId = url.searchParams.get('excludeCheckoutId') ?? undefined;
+        return json(response, 200, booking.offer(shopId, url.searchParams.get('pickupAt') ?? undefined, { language, excludeCheckoutId }));
       }
       const widgetCheckout = path.match(/^\/api\/widgets\/([\w-]+)\/checkouts$/);
       if (method === 'POST' && widgetCheckout) {
@@ -277,7 +283,10 @@ export function createApp({
       if (method === 'GET' && path === '/api/offer') {
         return json(response, 200, booking.offer(
           url.searchParams.get('shopId') ?? undefined, url.searchParams.get('pickupAt') ?? undefined,
-          { language: url.searchParams.get('language') ?? undefined },
+          {
+            language: url.searchParams.get('language') ?? undefined,
+            excludeCheckoutId: url.searchParams.get('excludeCheckoutId') ?? undefined,
+          },
         ));
       }
       if (method === 'POST' && path === '/api/checkouts') return json(response, 201, booking.hold(await body(request)));

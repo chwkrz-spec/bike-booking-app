@@ -50,7 +50,8 @@ test('Właściciel zarządza swoimi punktami i przyznaje uprawnienie do zwrotów
   assert.equal(foreignOffer.status, 200);
   assert.deepEqual(foreignOffer.body.slots, []);
   assert.ok(foreignOffer.body.equipment.length > 0);
-  assert.ok(foreignOffer.body.equipment.every(({ quantity }) => quantity === 0));
+  assert.ok(foreignOffer.body.equipment.every((item) => item.quantity === undefined));
+  assert.ok((await app.request(staffRoute(foreignShop.body.id, 'stock'), credentials(outsider))).body.every(({ quantity }) => quantity === 0));
   const foreignSelection = { ...selection, shopId: foreignShop.body.id };
   assert.equal((await app.request('/api/checkouts', { method: 'POST', body: foreignSelection })).status, 409);
   assert.equal((await post(app, staffRoute(foreignShop.body.id, 'stock'), {

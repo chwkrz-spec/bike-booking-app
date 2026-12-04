@@ -32,36 +32,67 @@ function applyBranding({ logoUrl, accentColor, backgroundColor }) {
 
 export function openWidgetContext() {
   const id = window.location.pathname.match(/^\/widgets\/([\w-]+)/)?.[1];
-  let shopId = new URLSearchParams(window.location.search).get('shopId');
-  const scope = id ? ':widget:' + id : shopId ? ':' + shopId : '';
+  const pinnedShopId = new URLSearchParams(window.location.search).get('shopId');
+  let shopId = pinnedShopId;
+  const scope = id ? ':widget:' + id : pinnedShopId ? ':' + pinnedShopId : '';
   const storage = availableStorage();
   const shopKey = 'bike-widget-shop' + scope;
   const apiPrefix = id ? '/api/widgets/' + id : '/api';
+  let fixedWidgetShopId = null;
   let canChooseShop = false;
+
+  function renderShops(shops) {
+    if (!Array.isArray(shops) || shops.length === 0) return;
+    const picker = get('widget-shop');
+    picker.replaceChildren(...shops.map(({ id: optionId, name }) => new Option(name, optionId)));
+    if (shopId && shops.some(({ id: optionId }) => optionId === shopId)) {
+      picker.value = shopId;
+    }
+  }
 
   return {
     scope,
     storage,
     apiPrefix,
     get shopId() { return shopId; },
+    get canChooseShop() { return canChooseShop; },
     async load() {
-      if (!id) return;
+      if (!id) {
+        if (!pinnedShopId) {
+          const saved = storage.getItem(shopKey);
+          if (saved) shopId = saved;
+        }
+        return;
+      }
       const config = await request(apiPrefix);
       applyBranding(config.branding);
       if (config.shops.length === 0) throw new Error('Brak dostępnych punktów.');
-      canChooseShop = !config.shopId;
+      fixedWidgetShopId = config.shopId;
+      canChooseShop = !fixedWidgetShopId && config.shops.length > 1;
       const saved = storage.getItem(shopKey);
-      shopId = config.shopId || (config.shops.some(({ id }) => id === saved) ? saved : config.shops[0].id);
-      const picker = get('widget-shop');
-      picker.replaceChildren(...config.shops.map(({ id, name }) => new Option(name, id)));
-      picker.value = shopId;
+      shopId = fixedWidgetShopId || (config.shops.some(({ id: sId }) => sId === saved) ? saved : config.shops[0].id);
+      renderShops(config.shops);
+    },
+    syncShops(shops = [], currentShopId) {
+      if (currentShopId && !shopId) shopId = currentShopId;
+      if (!id) {
+        canChooseShop = !pinnedShopId && shops.length > 1;
+        if (canChooseShop && !shops.some(({ id: sId }) => sId === shopId)) {
+          shopId = shops[0].id;
+        }
+        renderShops(shops);
+      } else if (canChooseShop && shops.length > 1) {
+        renderShops(shops);
+      }
     },
     selectShop(selected) {
       shopId = selected;
       storage.setItem(shopKey, selected);
     },
     showPicker(visible) {
-      get('shop-picker').hidden = !visible || !canChooseShop;
+      const showSelect = Boolean(visible && canChooseShop);
+      get('shop-picker').hidden = !showSelect;
+      get('shop-badge').classList.toggle('sr-only', showSelect);
     },
   };
 }

@@ -8,85 +8,292 @@
   <script type="module" src="/assets/widget.js"></script>
 </head>
 <body>
-  <main class="booking-layout">
-    <section class="booking-card" aria-labelledby="page-title">
+  <main class="widget-shell">
+    <header class="seller-bar" id="seller" hidden>
+      <span><span data-en="Seller: ">Sprzedawca: </span><strong id="legal-name"></strong> · <span id="seller-nip"></span></span>
+    </header>
+
+    <section class="booking-card widget-card" aria-labelledby="page-title">
       <img id="widget-logo" alt="Logo Partnera" referrerpolicy="no-referrer" hidden>
-      <p class="shop-name" id="shop-name"></p>
-      <p id="shop-description" hidden></p>
-      <h1 id="page-title" data-en="Book a bike">Zarezerwuj rower</h1>
+
+      <div class="widget-header">
+        <h1 id="page-title" data-en="Book a bike">Zarezerwuj rower</h1>
+        <div class="widget-header-controls">
+          <div class="loc-badge" id="shop-badge">
+            <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M12 21s-7-5.6-7-11a7 7 0 1 1 14 0c0 5.4-7 11-7 11z"></path>
+              <circle cx="12" cy="10" r="2.5"></circle>
+            </svg>
+            <span class="shop-name" id="shop-name"></span>
+          </div>
+          <div class="loc-picker-pill" id="shop-picker" hidden>
+            <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M12 21s-7-5.6-7-11a7 7 0 1 1 14 0c0 5.4-7 11-7 11z"></path>
+              <circle cx="12" cy="10" r="2.5"></circle>
+            </svg>
+            <label for="widget-shop" class="sr-only" data-en="Choose a shop">Wybierz punkt</label>
+            <select id="widget-shop"></select>
+          </div>
+          <div class="lang-picker-pill" id="language-picker" hidden>
+            <label for="renter-language" class="sr-only">Język / Language</label>
+            <select id="renter-language">
+              <option value="pl" lang="pl">Polski</option>
+              <option value="en" lang="en">English</option>
+            </select>
+          </div>
+        </div>
+      </div>
+
+      <p id="shop-description" class="shop-description" hidden></p>
       <p id="error" class="error" role="alert" hidden></p>
       <p id="loading" role="status" data-en="Checking available times…">Sprawdzamy dostępne terminy…</p>
-      <div id="shop-picker" hidden>
-        <label for="widget-shop" data-en="Choose a shop">Wybierz punkt</label>
-        <select id="widget-shop"></select>
+
+      <div id="wizard-accordion" class="accordion" hidden>
+        <section class="acc-section" id="acc-step-1" aria-labelledby="step-1-heading">
+          <div class="acc-summary-bar" id="step-1-summary" hidden>
+            <div class="acc-summary-info">
+              <span class="acc-check" aria-hidden="true">✓</span>
+              <strong data-en="1. Dates:">1. Termin:</strong>
+              <span id="step-1-summary-text"></span>
+            </div>
+            <button type="button" id="edit-step-1" class="link-btn" data-en="Change">Zmień</button>
+          </div>
+
+          <div class="acc-header" id="step-1-header">
+            <span class="acc-badge">1</span>
+            <h2 id="step-1-heading" data-en="Pickup and return">Termin odbioru i zwrotu</h2>
+          </div>
+
+          <div class="acc-body" id="step-1-body">
+            <div class="dates-row">
+              <div class="date-col">
+                <span class="field-heading" data-en="Pickup time">Termin odbioru</span>
+                <div class="datetime-split">
+                  <div class="popover-anchor">
+                    <button type="button" id="pickup-date-btn" class="split-btn" aria-haspopup="dialog" aria-expanded="false" aria-controls="pickup-date-popover">
+                      <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true">
+                        <rect x="3" y="4" width="18" height="17" rx="2.5"></rect>
+                        <path d="M8 2v4M16 2v4M3 9.5h18"></path>
+                      </svg>
+                      <span id="pickup-date-label"></span>
+                    </button>
+                    <div id="pickup-date-popover" class="popover-panel calendar-popover" role="dialog" hidden></div>
+                  </div>
+                  <div class="popover-anchor">
+                    <button type="button" id="pickup-time-btn" class="split-btn split-time-btn" aria-haspopup="listbox" aria-expanded="false" aria-controls="pickup-time-popover">
+                      <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true">
+                        <circle cx="12" cy="12" r="8.5"></circle>
+                        <path d="M12 7.5v5l3.2 2"></path>
+                      </svg>
+                      <span id="pickup-time-label"></span>
+                    </button>
+                    <div id="pickup-time-popover" class="popover-panel time-scroll-popover" role="listbox" hidden></div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="date-col">
+                <span class="field-heading" data-en="Return time">Termin zwrotu</span>
+                <div class="datetime-split">
+                  <div class="popover-anchor">
+                    <button type="button" id="return-date-btn" class="split-btn" aria-haspopup="dialog" aria-expanded="false" aria-controls="return-date-popover">
+                      <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true">
+                        <rect x="3" y="4" width="18" height="17" rx="2.5"></rect>
+                        <path d="M8 2v4M16 2v4M3 9.5h18"></path>
+                      </svg>
+                      <span id="return-date-label"></span>
+                    </button>
+                    <div id="return-date-popover" class="popover-panel calendar-popover popover-right" role="dialog" hidden></div>
+                  </div>
+                  <div class="popover-anchor">
+                    <button type="button" id="return-time-btn" class="split-btn split-time-btn" aria-haspopup="listbox" aria-expanded="false" aria-controls="return-time-popover">
+                      <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true">
+                        <circle cx="12" cy="12" r="8.5"></circle>
+                        <path d="M12 7.5v5l3.2 2"></path>
+                      </svg>
+                      <span id="return-time-label"></span>
+                    </button>
+                    <div id="return-time-popover" class="popover-panel time-scroll-popover" role="listbox" hidden></div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <p id="no-slots" hidden data-en="No times available.">Brak dostępnych terminów.</p>
+            <div class="step-1-footer">
+              <p class="hint step-1-hint" data-en="Times shown in Warsaw local time">Godziny w czasie polskim</p>
+              <button type="button" id="check-availability" data-en="Check availability">Sprawdź dostępność</button>
+            </div>
+          </div>
+        </section>
+
+        <section class="acc-section" id="acc-step-2" aria-labelledby="step-2-heading">
+          <div class="acc-summary-bar" id="step-2-summary" hidden>
+            <div class="acc-summary-info">
+              <span class="acc-check" aria-hidden="true">✓</span>
+              <strong data-en="2. Equipment:">2. Sprzęt:</strong>
+              <span id="step-2-summary-text"></span>
+            </div>
+            <button type="button" id="edit-step-2" class="link-btn" data-en="Change">Zmień</button>
+          </div>
+
+          <div class="acc-header" id="step-2-header">
+            <span class="acc-badge">2</span>
+            <h2 id="step-2-heading" data-en="Choose equipment">Wybór sprzętu</h2>
+          </div>
+
+          <form id="selection" class="acc-body" aria-labelledby="step-2-heading" hidden>
+            <div id="equipment-tabs" class="group-tabs" role="tablist"></div>
+            <fieldset id="equipment" class="equipment-fieldset">
+              <legend class="sr-only" data-en="Equipment">Sprzęt</legend>
+              <div id="equipment-quantities"></div>
+            </fieldset>
+            <div class="total-line">
+              <span data-en="Amount due">Do zapłaty</span>
+              <strong data-testid="total" id="selection-total">—</strong>
+            </div>
+            <div class="step-actions">
+              <button type="button" id="back-to-dates" class="ghost-btn" data-en="← Change dates">← Zmień termin</button>
+              <button type="submit" id="confirm-selection" data-en="Continue" disabled>Kontynuuj</button>
+            </div>
+          </form>
+        </section>
+
+        <section class="acc-section" id="acc-step-3" aria-labelledby="step-3-heading">
+          <div class="acc-header" id="step-3-header">
+            <span class="acc-badge">3</span>
+            <h2 id="step-3-heading" data-en="Confirmation and details">Potwierdzenie i dane</h2>
+          </div>
+
+          <div id="step-3-body" class="acc-body" hidden>
+            <p class="deadline">
+              <span data-en="Equipment held for ">Blokada sprzętu przez </span>
+              <time id="hold-deadline"></time>
+            </p>
+            <div id="checkout-summary" class="summary-box">
+              <p id="selected-slot"></p>
+              <div class="total-line summary-total">
+                <span data-en="Amount due">Do zapłaty</span>
+                <strong id="checkout-total"></strong>
+              </div>
+            </div>
+
+            <form id="details" aria-labelledby="step-3-heading">
+              <div class="contact-grid">
+                <div>
+                  <label for="email" data-en="Email address">Adres e-mail</label>
+                  <input id="email" name="email" type="email" autocomplete="email" autocorrect="off" autocapitalize="none" spellcheck="false" maxlength="254" required>
+                </div>
+                <div>
+                  <label for="phone" data-en="Phone number">Numer telefonu</label>
+                  <div class="phone-split">
+                    <div class="phone-prefix-wrap">
+                      <label for="phone-prefix" class="sr-only" data-en="Country calling code">Numer kierunkowy kraju</label>
+                      <span id="phone-prefix-display" class="phone-prefix-display" aria-hidden="true">+48</span>
+                      <svg class="ui-icon prefix-chevron" viewBox="0 0 24 24" aria-hidden="true">
+                        <path d="M7 10l5 5 5-5"></path>
+                      </svg>
+                      <select id="phone-prefix" name="phonePrefix" class="phone-prefix-select"></select>
+                    </div>
+                    <input id="phone" name="phone" type="tel" inputmode="numeric" autocomplete="tel-national" maxlength="20" placeholder="500 123 456" required>
+                  </div>
+                </div>
+              </div>
+
+              <fieldset class="riders-fieldset">
+                <legend class="field-heading riders-legend" data-en="Rider heights">Wzrost uczestników</legend>
+                <div id="rider-heights" class="heights-stack"></div>
+              </fieldset>
+
+              <details id="terms-summary-details" class="terms-summary-box">
+                <summary data-en="Summary of rental terms and seller details">Skrócone warunki najmu i dane sprzedawcy</summary>
+                <div class="terms-summary-body">
+                  <p id="seller-full-line"></p>
+                  <ul id="terms-summary-list"></ul>
+                </div>
+              </details>
+
+              <label class="checkbox">
+                <input id="accept-terms" name="acceptedTerms" type="checkbox" required>
+                <span><span data-en="I accept the ">Akceptuję </span><a href="#full-terms-dialog" id="open-full-terms" data-en="detailed rental terms and cancellation policy">szczegółowe warunki najmu i politykę anulowania</a></span>
+              </label>
+
+              <label class="checkbox">
+                <input id="request-resume-link" name="requestResumeLink" type="checkbox">
+                <span data-en="Email me a link to finish booking if I do not complete payment within 15 minutes">Wyślij mi link do dokończenia rezerwacji, jeśli nie opłacę jej w ciągu 15 minut</span>
+              </label>
+
+              <div class="step-actions">
+                <button type="button" id="back-to-equipment" class="ghost-btn" data-en="← Change equipment">← Zmień sprzęt</button>
+                <button type="submit" id="proceed-to-payment" data-en="Proceed to payment">Przejdź do płatności</button>
+              </div>
+              <p class="hint" data-en="The payment simulator will open in a separate window.">Symulator płatności otworzy się w osobnym oknie.</p>
+            </form>
+          </div>
+        </section>
+
+        <section class="acc-section" id="acc-step-4" aria-labelledby="step-4-heading">
+          <div class="acc-header" id="step-4-header">
+            <span class="acc-badge">4</span>
+            <h2 id="step-4-heading" data-en="Payment">Płatność</h2>
+          </div>
+
+          <div id="step-4-body" class="acc-body" hidden>
+            <section id="payment-pending" aria-labelledby="payment-heading" hidden>
+              <h3 id="payment-heading" data-en="Payment in progress">Płatność w toku</h3>
+              <p class="deadline">
+                <span data-en="Time left to pay ">Czas na płatność </span>
+                <time id="widget-payment-deadline"></time>
+              </p>
+              <p id="resume-scheduled-hint" class="hint" hidden data-en="If payment is not completed within 15 minutes, we will email you a 24-hour link to finish booking.">Jeśli nie opłacisz rezerwacji w ciągu 15 minut, wyślemy na e-mail link ważny przez 24 godziny.</p>
+              <a class="button secondary" id="reopen-payment" target="_blank" rel="noopener" data-en="Open the payment simulator">Otwórz symulator płatności</a>
+            </section>
+
+            <section id="resume-dispatched" hidden>
+              <p id="resume-sent" role="status" data-en="The payment window expired. Your 24-hour link to finish booking was saved in a simulated message.">Okno płatności wygasło. Link do dokończenia rezerwacji (ważny 24 h) zapisano w symulowanej wiadomości.</p>
+              <p><a id="resume-message-link" class="button secondary" data-en="Open the link from the simulated message">Otwórz link z symulowanej wiadomości</a></p>
+              <button id="restart-after-expiry" class="secondary" type="button" data-en="Choose a time again">Wybierz termin ponownie</button>
+            </section>
+
+            <section id="confirmation" aria-labelledby="confirmation-heading" hidden>
+              <h3 id="confirmation-heading" data-en="Booking confirmed">Rezerwacja potwierdzona</h3>
+              <p id="booking-number"></p>
+              <p><span data-en="Simulated confirmation sent to ">Adres potwierdzenia w symulatorze </span><strong id="confirmation-email"></strong></p>
+              <p><a id="manage-booking" data-en="View booking">Szczegóły i anulowanie rezerwacji</a></p>
+              <button id="new-booking" class="secondary" type="button" data-en="Book another bike">Zarezerwuj kolejny rower</button>
+            </section>
+          </div>
+        </section>
       </div>
-      <div id="language-picker" hidden>
-        <label for="renter-language">Język / Language</label>
-        <select id="renter-language">
-          <option value="pl" lang="pl">Polski</option>
-          <option value="en" lang="en">English</option>
-        </select>
-      </div>
-      <form id="selection" hidden>
-        <label for="slot" data-en="Pickup time">Termin odbioru</label>
-        <select id="slot" name="slot" required></select>
-        <label for="return" data-en="Return time">Termin zwrotu</label>
-        <select id="return" name="return" required></select>
-        <p id="no-slots" hidden data-en="No times available.">Brak dostępnych terminów.</p>
-        <p class="hint" data-en="Times shown in Warsaw local time">Godziny w czasie polskim</p>
-        <fieldset id="equipment">
-          <legend data-en="Equipment">Sprzęt</legend>
-          <div id="equipment-quantities"></div>
-        </fieldset>
-        <div class="total-line"><span data-en="Amount due">Do zapłaty</span><strong data-testid="total" id="selection-total"></strong></div>
-        <button type="submit" data-en="Confirm selection">Potwierdź wybór</button>
-      </form>
-      <div id="checkout-summary" hidden>
-        <p id="selected-slot"></p>
-        <div class="total-line"><span data-en="Amount due">Do zapłaty</span><strong id="checkout-total"></strong></div>
-      </div>
-      <form id="details" hidden>
-        <p class="deadline"><span data-en="Equipment held for ">Blokada sprzętu przez </span><time id="hold-deadline"></time></p>
-        <label for="email" data-en="Email address">Adres e-mail</label>
-        <input id="email" name="email" type="email" autocomplete="email" maxlength="254" required>
-        <label for="phone" data-en="Phone number">Numer telefonu</label>
-        <input id="phone" name="phone" type="tel" autocomplete="tel" maxlength="30" required>
-        <div id="rider-heights"></div>
-        <details>
-          <summary data-en="Rental terms">Warunki najmu</summary>
-          <p id="terms"></p>
-        </details>
-        <label class="checkbox"><input name="acceptedTerms" type="checkbox" required><span data-en=" I accept the rental terms"> Akceptuję warunki najmu</span></label>
-        <button type="submit" data-en="Pay">Zapłać</button>
-        <button id="send-resume" class="secondary" type="button" data-en="Email me a link to finish booking">Wyślij mi link do dokończenia rezerwacji</button>
-        <p id="resume-sent" role="status" hidden data-en="Your link was saved in a simulated message.">Link zapisano w symulowanej wiadomości.</p>
-        <a id="resume-message-link" hidden data-en="Open the link from the simulated message">Otwórz link z symulowanej wiadomości</a>
-        <p class="hint" data-en="The payment simulator will open in a separate window.">Symulator płatności otworzy się w osobnym oknie.</p>
-      </form>
+
       <section id="resume-reconfirm" hidden>
         <h2 data-en="Review the current time and price">Potwierdź ponownie termin i cenę</h2>
+        <div class="summary-box">
+          <p id="reconfirm-slot"></p>
+          <div class="total-line summary-total">
+            <span data-en="Amount due">Do zapłaty</span>
+            <strong id="reconfirm-total"></strong>
+          </div>
+        </div>
         <p data-en="Your checkout hold has expired. Confirm the current selection to start a new 15-minute hold.">Poprzednia blokada wygasła. Ponowne potwierdzenie rozpocznie nową blokadę na 15 minut.</p>
         <button id="resume-confirm" type="button" data-en="Confirm current selection">Potwierdź aktualny wybór</button>
       </section>
-      <section id="payment-pending" aria-labelledby="payment-heading" hidden>
-        <h2 id="payment-heading" data-en="Payment in progress">Płatność w toku</h2>
-        <p class="deadline"><span data-en="Time left to pay ">Czas na płatność </span><time id="widget-payment-deadline"></time></p>
-        <a class="button secondary" id="reopen-payment" target="_blank" rel="noopener" data-en="Open the payment simulator">Otwórz symulator płatności</a>
-      </section>
-      <section id="confirmation" aria-labelledby="confirmation-heading" hidden>
-        <h2 id="confirmation-heading" data-en="Booking confirmed">Rezerwacja potwierdzona</h2>
-        <p id="booking-number"></p>
-        <p><span data-en="Simulated confirmation sent to ">Adres potwierdzenia w symulatorze </span><strong id="confirmation-email"></strong></p>
-        <p><a id="manage-booking" data-en="View booking">Szczegóły i anulowanie rezerwacji</a></p>
-        <button id="new-booking" class="secondary" type="button" data-en="Book another bike">Zarezerwuj kolejny rower</button>
-      </section>
     </section>
-    <aside class="seller-card" aria-labelledby="seller-title" id="seller" hidden>
-      <h2 id="seller-title" data-en="Seller">Sprzedawca</h2>
-      <strong id="legal-name"></strong>
-      <p id="seller-address"></p>
-      <p id="seller-nip"></p>
-    </aside>
+
+    <dialog id="full-terms-dialog" class="terms-dialog" aria-labelledby="full-terms-title">
+      <div class="terms-modal-content">
+        <div class="terms-modal-header">
+          <h2 id="full-terms-title" data-en="Detailed rental terms and seller details">Szczegółowe warunki najmu i dane sprzedawcy</h2>
+          <button type="button" id="close-full-terms" class="ghost-btn close-modal-btn" data-en="Close">Zamknij</button>
+        </div>
+        <div class="terms-modal-seller">
+          <strong id="modal-seller-name"></strong>
+          <p id="modal-seller-address"></p>
+          <p id="modal-seller-nip"></p>
+        </div>
+        <p id="terms" class="rental-terms"></p>
+      </div>
+    </dialog>
   </main>
 </body>
 </html>

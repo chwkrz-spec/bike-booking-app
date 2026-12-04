@@ -62,6 +62,7 @@ test('Widżet pokazuje bieżącą ofertę własnego punktu i nie przyjmuje inneg
   assert.equal(held.status, 201);
   const updated = await app.request(path + '/offer');
   const updatedSlot = updated.body.slots.find(({ id }) => id === before.body.slots[0].id);
-  assert.equal(updatedSlot.availableQuantities[before.body.category.id], 0);
-  assert.equal(updatedSlot.availableQuantities['rower-dzieciecy'], 2);
+  assert.equal(updatedSlot.availableQuantities, undefined);
+  assert.equal(updatedSlot.availableItems[before.body.category.id], false);
+  assert.equal(updatedSlot.availableItems['rower-dzieciecy'], true);
 });

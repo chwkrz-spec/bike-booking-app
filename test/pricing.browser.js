@@ -24,10 +24,12 @@ test('Właściciel zmienia cennik punktu, a widżet wyświetla nową najniższą
   const widget = await browser.newPage();
   widget.setDefaultTimeout(5000);
   await widget.goto(app.origin);
-  const returns = widget.getByLabel('Termin zwrotu', { exact: true });
-  await returns.selectOption({ index: 2 });
+  await widget.locator('#return-time-btn').click();
+  await widget.locator('#return-time-popover [role="option"]').nth(2).click();
+  await widget.getByRole('button', { name: 'Sprawdź dostępność' }).click();
+  await widget.getByLabel('Rower turystyczny', { exact: true }).fill('1');
   assert.match(await widget.getByTestId('total').textContent(), /39,00\sPLN/);
-  await widget.getByRole('button', { name: 'Potwierdź wybór' }).click();
+  await widget.getByRole('button', { name: 'Kontynuuj' }).click();
   await widget.getByLabel('Adres e-mail').waitFor();
   assert.match(await widget.locator('#checkout-total').textContent(), /39,00\sPLN/);
 });

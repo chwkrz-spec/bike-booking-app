@@ -126,7 +126,8 @@ test('Awaria blokuje sprzedaż i wskazuje pojazd zastępczy bez zmiany ceny reze
   const affected = await staffBooking();
   assert.deepEqual(affected.atRiskItems.map(({ itemId, shortBy }) => ({ itemId, shortBy })), [{ itemId: categoryId, shortBy: 1 }]);
   const { body: offer } = await app.request('/api/offer?pickupAt=' + encodeURIComponent(pickup));
-  assert.equal(offer.slots[0].availableQuantities[categoryId], 0);
+  assert.equal(offer.slots[0].availableQuantities, undefined);
+  assert.equal(offer.slots[0].availableItems[categoryId], false);
   assert.equal((await post(app, '/api/checkouts', selection)).status, 409);
 
   const result = await confirm(app, activePayment);

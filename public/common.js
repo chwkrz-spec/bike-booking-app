@@ -23,6 +23,12 @@ const dateTime = new Intl.DateTimeFormat('pl-PL', {
 });
 const date = new Intl.DateTimeFormat('pl-PL', { timeZone: 'Europe/Warsaw', dateStyle: 'short' });
 const time = new Intl.DateTimeFormat('pl-PL', { timeZone: 'Europe/Warsaw', timeStyle: 'short' });
+const isoParts = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'Europe/Warsaw',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+});
 const offset = new Intl.DateTimeFormat('pl-PL', { timeZone: 'Europe/Warsaw', timeZoneName: 'shortOffset' });
 const money = new Intl.NumberFormat('pl-PL', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
@@ -41,6 +47,9 @@ function formatWithOffset(value, base) {
 
 export const formatAmount = (amount, currency) => money.format(amount / 100) + '\u00a0' + currency;
 export const formatInstant = (value) => formatWithOffset(new Date(value), dateTime);
+export const formatDateOnly = (value) => date.format(new Date(value));
+export const formatTimeOnly = (value) => formatWithOffset(new Date(value), time);
+export const warsawDateKey = (value) => isoParts.format(new Date(value));
 export function formatSlot({ pickupAt, returnAt }) {
   const start = new Date(pickupAt);
   const end = new Date(returnAt);

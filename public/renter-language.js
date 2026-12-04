@@ -33,6 +33,8 @@ const messages = new Map([
   ['Warunki najmu się zmieniły. Zapoznaj się z nimi ponownie.', 'The rental terms have changed. Review them before continuing.'],
   ['Blokada wygasła. Wybierz termin ponownie.', 'Your checkout hold has expired. Choose a time again.'],
   ['Link można wysłać w trakcie wypełniania formularza.', 'Send the link while your checkout hold is active.'],
+  ['Link do dokończenia rezerwacji wysyła się automatycznie po nieopłaconym oknie płatności.', 'The link to finish booking is sent automatically if the payment window expires unpaid.'],
+  ['Brak wysłanego linku do dokończenia rezerwacji.', 'No link to finish booking has been sent.'],
   ['Link do dokończenia rezerwacji wygasł.', 'Your link to finish booking has expired.'],
   ['Dostępność lub cena uległa zmianie. Sprawdź aktualną ofertę.', 'Availability or pricing has changed. Review the current offer.'],
   ['Nie można anulować tej rezerwacji.', 'This booking cannot be cancelled.'],

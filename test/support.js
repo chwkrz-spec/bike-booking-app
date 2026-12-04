@@ -13,7 +13,10 @@ export async function startTestApp(t, { date = '2027-01-15T13:03:00.000Z', ...op
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
-  t.after(() => new Promise((resolve) => server.close(resolve)));
+  t.after(() => new Promise((resolve) => {
+    server.close(resolve);
+    server.closeAllConnections();
+  }));
   const origin = `http://127.0.0.1:${server.address().port}`;
 
   return {

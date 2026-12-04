@@ -27,3 +27,11 @@ const defaultItemNames = new Map([
 export function renterItem(item, language) {
   return language === 'en' ? { ...item, name: defaultItemNames.get(item.name) ?? item.name } : item;
 }
+
+export function renterOfferItem(item, language) {
+  const { quantity: _stock, ...localized } = renterItem(item, language);
+  const group = item.kind === 'bike'
+    ? (language === 'en' ? 'Bikes' : 'Rowery')
+    : (language === 'en' ? 'Accessories' : 'Akcesoria');
+  return { ...localized, group };
+}

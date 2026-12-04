@@ -18,6 +18,17 @@ Infer the repo from `git remote -v`; `gh` does this automatically when run insid
 
 File issues only into the user's own repo. Never file into `mattpocock/skills` (the repo these skills come from) unless the user owns it. In a fork, `gh` can default to the upstream parent, so before the first `gh issue create` of a session, check the target with `gh repo view --json nameWithOwner` and confirm it with the user if it is not their repo.
 
+## Find the next issue to implement
+
+List open issues with their number, state, open blocker count, and title.
+
+```sh
+gh api --paginate 'repos/chwkrz-spec/bike-booking-app/issues?state=open&per_page=100' \
+  --jq '.[] | select(.pull_request == null) | [.number, .state, .issue_dependencies_summary.blocked_by, .title] | @tsv'
+```
+
+Check that the issue is in scope and its blocker count is `0`. Read the selected issue with `gh issue view <number>` before implementation.
+
 ## Pull requests as a triage surface
 
 **PRs as a request surface: no.** _(Set to `yes` if this repo treats external PRs as feature requests; `/triage` reads this flag.)_

@@ -61,7 +61,6 @@ test('Panel udostępnia formularz hostowany, inline i popup ze wspólnym brandin
   const hostedPage = await renter.newPage();
   await hostedPage.goto(hosted);
   await hostedPage.getByRole('heading', { name: 'Zarezerwuj rower' }).waitFor();
-  await hostedPage.getByLabel('Rower turystyczny', { exact: true }).waitFor();
   assert.equal(await hostedPage.getByLabel('Wybierz punkt').isVisible(), false);
 
   const { body: secondShop } = await app.request('/api/staff/shops', {
@@ -71,7 +70,7 @@ test('Panel udostępnia formularz hostowany, inline i popup ze wspólnym brandin
   const picker = hostedPage.getByLabel('Wybierz punkt');
   await picker.waitFor();
   await picker.selectOption(secondShop.id);
-  await hostedPage.locator('#shop-name').filter({ hasText: /^Żyrardów$/ }).waitFor();
+  await hostedPage.locator('#shop-name').filter({ hasText: /^Żyrardów$/ }).waitFor({ state: 'attached' });
   await picker.selectOption({ label: shopName });
 
   const inlineParent = await renter.newPage();
@@ -84,45 +83,48 @@ test('Panel udostępnia formularz hostowany, inline i popup ze wspólnym brandin
     popupParent.getByRole('button', { name: 'Zarezerwuj rower' }).click(),
   ]);
 
-  async function checkOffers(pages, expectedPrice = /20,00\sPLN/) {
+  async function checkOffers(pages, bikeLabel = 'Rower turystyczny', expectedPrice = /20,00\sPLN/) {
     for (const page of pages) {
-      await page.locator('#shop-name').filter({ hasText: shopName }).waitFor();
-      await page.getByLabel('Rower turystyczny', { exact: true }).waitFor();
+      await page.locator('#shop-name').filter({ hasText: shopName }).waitFor({ state: 'attached' });
       assert.equal(await page.getByAltText('Logo Partnera').evaluate((image) => image.getAttribute('src')), logo);
-      assert.equal(await page.getByRole('button', { name: 'Potwierdź wybór' }).evaluate(
+      assert.equal(await page.getByRole('button', { name: 'Sprawdź dostępność' }).evaluate(
         (button) => getComputedStyle(button).backgroundColor,
       ), 'rgb(23, 65, 101)');
+      await page.getByRole('button', { name: 'Sprawdź dostępność' }).click();
+      await page.getByLabel(bikeLabel, { exact: true }).fill('1');
       assert.match(await page.getByTestId('total').textContent(), expectedPrice);
     }
   }
 
   const pages = [hostedPage, inlinePage, popupPage];
+  const initialPickup = await hostedPage.locator('#pickup-time-label').textContent();
   await checkOffers(pages);
   assert.equal(await inlinePage.getByLabel('Wybierz punkt').isVisible(), false);
   assert.equal(await popupPage.getByLabel('Wybierz punkt').isVisible(), false);
-  const initialPickup = await hostedPage.getByLabel('Termin odbioru').inputValue();
-  for (const page of pages) assert.equal(await page.getByLabel('Termin odbioru').inputValue(), initialPickup);
 
   const saved = await app.request('/api/staff/shops/warszawa-demo/settings', {
     headers: authorization, method: 'POST', body: { minimumNoticeMinutes: 240 },
   });
   assert.equal(saved.status, 200);
   await Promise.all([hostedPage.reload(), inlineParent.reload(), popupPage.reload()]);
-  await checkOffers(pages);
-  const newPickup = await hostedPage.getByLabel('Termin odbioru').inputValue();
+  await hostedPage.getByRole('button', { name: 'Sprawdź dostępność' }).waitFor();
+  const newPickup = await hostedPage.locator('#pickup-time-label').textContent();
   assert.notEqual(newPickup, initialPickup);
+
   for (const page of pages) {
-    assert.equal(await page.getByLabel('Termin odbioru').inputValue(), newPickup);
-    await page.getByLabel('Termin zwrotu').selectOption({ index: 2 });
+    assert.equal(await page.locator('#pickup-time-label').textContent(), newPickup);
+    await page.locator('#return-time-btn').click();
+    await page.locator('#return-time-popover [role="option"]').nth(2).click();
+    await page.getByRole('button', { name: 'Sprawdź dostępność' }).click();
+    await page.getByLabel('Rower turystyczny', { exact: true }).fill('1');
     assert.match(await page.getByTestId('total').textContent(), /40,00\sPLN/);
   }
 
-  await inlinePage.getByRole('button', { name: 'Potwierdź wybór' }).click();
+  await inlinePage.getByRole('button', { name: 'Kontynuuj' }).click();
   await inlinePage.getByLabel('Adres e-mail').waitFor();
   await Promise.all([hostedPage.reload(), popupPage.reload()]);
-  await checkOffers([hostedPage, popupPage], /15,00\sPLN/);
+  await checkOffers([hostedPage, popupPage], 'Rower dziecięcy', /15,00\sPLN/);
   for (const page of [hostedPage, popupPage]) {
-    assert.equal(await page.getByLabel('Termin odbioru').inputValue(), newPickup);
-    assert.equal(await page.getByLabel('Rower turystyczny').getAttribute('max'), '0');
+    assert.equal(await page.getByLabel('Rower turystyczny', { exact: true }).isDisabled(), true);
   }
 });

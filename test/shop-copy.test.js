@@ -57,8 +57,9 @@ test('Właściciel kopiuje konfigurację punktu, a jego widżet stosuje własną
   const slot = (await widgetOffer(pickupAt)).body.slots.find((slot) => slot.returnAt === returnAt);
   assert.equal(slot.itemTotals[bikeId], 3200);
   assert.equal(slot.itemTotals[seat.id], 1200);
-  assert.equal(slot.availableQuantities[bikeId], 2);
-  assert.equal(slot.availableQuantities[seat.id], 0);
+  assert.equal(slot.availableQuantities, undefined);
+  assert.equal(slot.availableItems[bikeId], true);
+  assert.equal(slot.availableItems[seat.id], false);
 
   const hold = (slotId, endsAt, quantity, shopId = destination.id) => app.request('/api/checkouts', {
     method: 'POST', body: { shopId, slotId, returnAt: endsAt, items: [{ itemId: bikeId, quantity }] },
@@ -76,7 +77,7 @@ test('Właściciel kopiuje konfigurację punktu, a jego widżet stosuje własną
   const afterEdit = (await widgetOffer(pickupAt)).body.slots.find((slot) => slot.returnAt === returnAt);
   assert.equal(afterEdit.itemTotals[bikeId], 3200);
   assert.equal(afterEdit.itemTotals[seat.id], 900);
-  assert.equal(afterEdit.availableQuantities[seat.id], 1);
+  assert.equal(afterEdit.availableItems[seat.id], true);
   assert.deepEqual((await configure(source, 'catalog')).body.find(({ id }) => id === seat.id), { ...seat, quantity: 4 });
 });
 

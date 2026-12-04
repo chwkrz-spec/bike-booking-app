@@ -35,6 +35,10 @@ export function openCheckoutResumes(db, languageOf) {
       current_checkout_id TEXT NOT NULL UNIQUE REFERENCES checkouts(id),
       draft TEXT NOT NULL
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS checkout_resume_requests (
+      checkout_id TEXT PRIMARY KEY REFERENCES checkouts(id),
+      session_id TEXT NOT NULL REFERENCES checkout_resume_sessions(id)
+    ) STRICT;
     CREATE TABLE IF NOT EXISTS checkout_resume_messages (
       token TEXT PRIMARY KEY,
       session_id TEXT NOT NULL REFERENCES checkout_resume_sessions(id),
@@ -47,30 +51,72 @@ export function openCheckoutResumes(db, languageOf) {
   const currentSession = db.prepare('SELECT * FROM checkout_resume_sessions WHERE current_checkout_id = ?');
   const readSession = db.prepare('SELECT * FROM checkout_resume_sessions WHERE id = ?');
   const createSession = db.prepare('INSERT INTO checkout_resume_sessions VALUES (?, ?, ?)');
+  const selectRequest = db.prepare('SELECT * FROM checkout_resume_requests WHERE checkout_id = ?');
+  const upsertRequest = db.prepare(`
+    INSERT INTO checkout_resume_requests VALUES (?, ?)
+    ON CONFLICT (checkout_id) DO UPDATE SET session_id = excluded.session_id
+  `);
+  const deleteRequest = db.prepare('DELETE FROM checkout_resume_requests WHERE checkout_id = ?');
+  const dueRequests = db.prepare(`
+    SELECT r.checkout_id, r.session_id, c.status, c.deadline, s.draft
+    FROM checkout_resume_requests r
+    JOIN checkouts c ON c.id = r.checkout_id
+    JOIN checkout_resume_sessions s ON s.id = r.session_id
+    WHERE c.deadline <= ?
+  `);
+  const pendingDeadlines = db.prepare(`
+    SELECT c.deadline
+    FROM checkout_resume_requests r
+    JOIN checkouts c ON c.id = r.checkout_id
+  `);
   const selectMessage = db.prepare('SELECT * FROM checkout_resume_messages WHERE session_id = ? AND request_id = ?');
+  const selectByRequest = db.prepare('SELECT * FROM checkout_resume_messages WHERE request_id = ?');
   const insertMessage = db.prepare('INSERT INTO checkout_resume_messages VALUES (?, ?, ?, ?, ?)');
   const selectToken = db.prepare('SELECT * FROM checkout_resume_messages WHERE token = ?');
   const replaceCheckout = db.prepare('UPDATE checkout_resume_sessions SET current_checkout_id = ? WHERE id = ?');
   const updateDraft = db.prepare('UPDATE checkout_resume_sessions SET draft = ? WHERE id = ?');
 
   return {
-    issue(checkoutId, input, bikeCount, time, language) {
-      const draft = draftFrom(input, bikeCount);
+    schedule(checkoutId, input, bikeCount) {
+      const draft = draftFrom({ ...input, acceptedTerms: false }, bikeCount);
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(draft.email) || draft.email !== input.email.trim()) {
         throw new OperationError(400, 'Podaj prawidłowy adres e-mail.');
       }
       const session = currentSession.get(checkoutId);
       const id = session?.id ?? checkoutId;
-      const existing = session && selectMessage.get(id, input.requestId);
-      if (existing) return emailMessage(existing, language);
       const encoded = JSON.stringify(draft);
       if (session) updateDraft.run(encoded, id);
       else createSession.run(id, checkoutId, encoded);
-      const link = {
-        token: randomBytes(32).toString('base64url'), recipient: draft.email, expires_at: time + linkLifetime,
-      };
-      insertMessage.run(link.token, id, input.requestId, link.recipient, link.expires_at);
-      return emailMessage(link, language);
+      upsertRequest.run(checkoutId, id);
+    },
+    cancelRequest(checkoutId) {
+      deleteRequest.run(checkoutId);
+    },
+    hasRequest(checkoutId) {
+      return Boolean(selectRequest.get(checkoutId));
+    },
+    flush(time, isPaid) {
+      for (const row of dueRequests.all(time)) {
+        deleteRequest.run(row.checkout_id);
+        if (row.status !== 'payment' || isPaid(row.checkout_id)) continue;
+        const requestKey = 'expiry:' + row.checkout_id;
+        if (selectMessage.get(row.session_id, requestKey)) continue;
+        const draft = JSON.parse(row.draft);
+        insertMessage.run(
+          randomBytes(32).toString('base64url'),
+          row.session_id,
+          requestKey,
+          draft.email,
+          time + linkLifetime,
+        );
+      }
+    },
+    pendingDeadlines() {
+      return pendingDeadlines.all().map(({ deadline }) => deadline);
+    },
+    messageFor(checkoutId) {
+      const link = selectByRequest.get('expiry:' + checkoutId);
+      return link ? emailMessage(link, languageOf({ id: checkoutId })) : null;
     },
     save(checkoutId, input, bikeCount) {
       const session = currentSession.get(checkoutId);
@@ -78,6 +124,10 @@ export function openCheckoutResumes(db, languageOf) {
     },
     replace(sessionId, checkoutId) {
       replaceCheckout.run(checkoutId, sessionId);
+    },
+    replaceIfCurrent(oldCheckoutId, newCheckoutId) {
+      const session = currentSession.get(oldCheckoutId);
+      if (session) replaceCheckout.run(newCheckoutId, session.id);
     },
     read(token, time) {
       const link = tokenPattern.test(token) && selectToken.get(token);
