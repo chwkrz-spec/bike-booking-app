@@ -1,0 +1,66 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { startTestApp } from './support.js';
+import { createEmailSimulator } from '../src/email-delivery.js';
+
+test('zweryfikowana płatność kolejkuje jedno potwierdzenie, a utracona odpowiedź pozwala na bezpieczne ponowienie', async (t) => {
+  const delivery = createEmailSimulator({ loseFirstResponse: true });
+  const app = await startTestApp(t, { emailDelivery: delivery, publicOrigin: 'https://example.test' });
+  const offer = (await app.request('/api/offer')).body;
+  const hold = (await app.request('/api/checkouts', { method: 'POST', body: app.selection(offer) })).body;
+  const checkout = (await app.request(`/api/checkouts/${hold.id}/payment`, { method: 'POST', body: { email: 'renter@example.test', phone: '+48 500 123 456', riderHeight: 176, acceptedTerms: true } })).body;
+  const paymentId = checkout.paymentUrl.split('/').at(-1);
+  assert.equal(delivery.accepted.length, 0);
+  await app.request(`/api/simulator/payments/${paymentId}/pay`, { method: 'POST', body: {} });
+  await Promise.all([1, 2, 3].map(() => app.request('/api/payment-notifications', { method: 'POST', body: { paymentId } })));
+  await app.flushEmail();
+  await app.flushEmail();
+  assert.equal(delivery.accepted.length, 1);
+  assert.equal(delivery.attempts.length, 2);
+  assert.deepEqual(delivery.attempts[0], delivery.attempts[1]);
+  const confirmation = (await app.request(`/api/checkouts/${hold.id}/confirmation`)).body;
+  assert.equal(delivery.accepted[0].to, confirmation.to);
+  assert.match(delivery.accepted[0].text, /https:\/\/example\.test\/booking\//);
+});
+
+test('adapter Resend blokuje innych odbiorców i rozróżnia wyniki dostawcy', async () => {
+  const { createResendDelivery } = await import('../src/email-delivery.js');
+  let calls = 0;
+  let status = 200;
+  const adapter = createResendDelivery({ apiKey: 'test', account: 'test', recipient: 'pilot@example.test', fetchImpl: async () => {
+    calls++;
+    return { ok: status === 200, status, json: async () => ({ id: 'accepted-1' }) };
+  } });
+  const message = { to: 'pilot@example.test', key: 'booking-confirmation/1', from: 'onboarding@resend.dev', subject: 'Test', text: 'Test' };
+  assert.equal((await adapter.send({ ...message, to: 'other@example.test' })).status, 'rejected');
+  assert.equal(calls, 0);
+  assert.deepEqual(await adapter.send(message), { status: 'accepted', reference: 'accepted-1' });
+  status = 429;
+  assert.equal((await adapter.send(message)).status, 'temporary');
+  status = 400;
+  assert.equal((await adapter.send(message)).status, 'rejected');
+  status = 500;
+  assert.equal((await adapter.send(message)).status, 'unknown');
+});
+
+test('oczekujące potwierdzenie przetrwa ponowne otwarcie bazy, a błąd dostawcy nie cofa rezerwacji', async (t) => {
+  const { mkdtempSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const directory = mkdtempSync(join(tmpdir(), 'bike24-test-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const databasePath = join(directory, 'booking.sqlite');
+  const app = await startTestApp(t, { databasePath, publicOrigin: 'https://example.test' });
+  const offer = (await app.request('/api/offer')).body;
+  const hold = (await app.request('/api/checkouts', { method: 'POST', body: app.selection(offer) })).body;
+  const checkout = (await app.request(`/api/checkouts/${hold.id}/payment`, { method: 'POST', body: { email: 'renter@example.test', phone: '+48 500 123 456', riderHeight: 176, acceptedTerms: true } })).body;
+  const paymentId = checkout.paymentUrl.split('/').at(-1);
+  await app.request(`/api/simulator/payments/${paymentId}/pay`, { method: 'POST', body: {} });
+  await app.request('/api/payment-notifications', { method: 'POST', body: { paymentId } });
+  const delivery = createEmailSimulator({ outcome: 'temporary' });
+  const reopened = await startTestApp(t, { databasePath, emailDelivery: delivery, publicOrigin: 'https://example.test' });
+  await reopened.flushEmail();
+  assert.equal(delivery.attempts.length, 1);
+  assert.equal((await reopened.request(`/api/checkouts/${hold.id}`)).body.status, 'confirmed');
+  assert.equal((await reopened.request(`/api/checkouts/${hold.id}/confirmation`)).body.to, 'renter@example.test');
+});

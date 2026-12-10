@@ -1,3 +1,4 @@
+import { openEmailOutbox } from './email-delivery.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { bookingCalendar } from './booking-calendar.js';
@@ -69,7 +70,7 @@ function checkoutSummary(row, now, payment) {
   };
 }
 
-export function openBooking({ databasePath, now, staffPassword, demoOwners }) {
+export function openBooking({ databasePath, now, staffPassword, demoOwners, emailDelivery, publicOrigin }) {
   const db = new DatabaseSync(databasePath);
   db.exec(`
     PRAGMA busy_timeout = 5000;
@@ -148,6 +149,7 @@ export function openBooking({ databasePath, now, staffPassword, demoOwners }) {
     ) STRICT;
     CREATE INDEX IF NOT EXISTS checkout_shop_period ON checkouts(shop_id, return_at);
   `);
+  const emailOutbox = openEmailOutbox(db, { delivery: emailDelivery, origin: publicOrigin ?? '', now });
   const management = openShopManagement(db, { staffPassword, demoOwners, transaction });
   const refunds = openRefunds(db);
   const amendments = openBookingAmendments(db, refunds);
@@ -675,7 +677,9 @@ export function openBooking({ databasePath, now, staffPassword, demoOwners }) {
     const english = languageOf(current) === 'en';
     const content = english ? 'We confirmed booking ' + bookingId + '.\nBooking details and cancellation: '
       : 'Potwierdziliśmy rezerwację ' + bookingId + '.\nSzczegóły i anulowanie rezerwacji: ';
-    insertMessage.run(bookingId, current.email, english ? 'Booking confirmation' : 'Potwierdzenie rezerwacji', content + bookingUrl);
+    const subject = english ? 'Booking confirmation' : 'Potwierdzenie rezerwacji';
+    insertMessage.run(bookingId, current.email, subject, content + bookingUrl);
+    emailOutbox.enqueue({ bookingId, recipient: current.email, subject, content: content + bookingUrl, usefulUntil: current.return_at });
     return { status: 'confirmed', bookingId };
   }
 
@@ -996,6 +1000,7 @@ export function openBooking({ databasePath, now, staffPassword, demoOwners }) {
       }
       return transaction(() => reconcilePayment(id, now()));
     },
+    flushEmail: () => emailOutbox.flush(),
     confirmation(id) {
       const message = selectMessage.get(id);
       if (!message) throw new OperationError(404, 'Brak potwierdzenia rezerwacji.');

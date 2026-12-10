@@ -1,3 +1,4 @@
+import { createResendDelivery } from './email-delivery.js';
 import { randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
@@ -74,8 +75,10 @@ export function createApp({
   staffPassword,
   demoOwners = [],
   allowSimulatedRefunds = false,
+  emailDelivery,
+  publicOrigin,
 } = {}) {
-  const booking = openBooking({ databasePath, now, staffPassword, demoOwners });
+  const booking = openBooking({ databasePath, now, staffPassword, demoOwners, emailDelivery, publicOrigin });
   const { management, widgets } = booking;
 
   const server = createServer(async (request, response) => {
@@ -318,14 +321,22 @@ export function createApp({
     }
   });
 
-  server.on('close', () => booking.close());
+  server.flushEmail = () => booking.flushEmail();
+  const emailTimer = emailDelivery && setInterval(() => { void booking.flushEmail(); }, 1000);
+  emailTimer?.unref();
+  server.on('close', () => { clearInterval(emailTimer); booking.close(); });
   return server;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const port = Number(process.env.PORT ?? 3000);
   const staffPassword = process.env.DEMO_STAFF_PASSWORD ?? randomBytes(12).toString('hex');
-  const server = createApp({ databasePath: process.env.BOOKING_DATABASE ?? 'booking.sqlite', staffPassword });
+  const emailDelivery = process.env.RESEND_API_KEY ? createResendDelivery({
+    apiKey: process.env.RESEND_API_KEY, account: process.env.RESEND_ACCOUNT, recipient: process.env.EMAIL_PILOT_RECIPIENT,
+    loseFirstResponse: process.env.EMAIL_SIMULATE_LOST_RESPONSE === '1',
+  }) : undefined;
+  if (emailDelivery && !process.env.PUBLIC_ORIGIN) throw new Error('PUBLIC_ORIGIN is required for email delivery');
+  const server = createApp({ databasePath: process.env.BOOKING_DATABASE ?? 'booking.sqlite', staffPassword, emailDelivery, publicOrigin: process.env.PUBLIC_ORIGIN });
   server.listen(port, '127.0.0.1', () => {
     const origin = 'http://127.0.0.1:' + server.address().port;
     console.log('Widżet pokazowy: ' + origin);

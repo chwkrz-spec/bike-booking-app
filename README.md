@@ -28,3 +28,9 @@ npm run test:browser
 ```
 
 Próby operatora uruchamia się osobno po uzyskaniu testowego konta Marketplace Model 2. [Instrukcja sandboxu Przelewy24](docs/p24-marketplace-sandbox.md)
+
+### Pilot e-mail delivery
+
+To send new booking confirmations through Resend, configure `RESEND_API_KEY`, a stable `RESEND_ACCOUNT` identifier for the Resend account, `EMAIL_PILOT_RECIPIENT` (the sole permitted recipient), and `PUBLIC_ORIGIN` (the publicly reachable origin of this app). Use a persistent `BOOKING_DATABASE`. The sender is `onboarding@resend.dev`; Resend's test sender only delivers to the account address. The application polls the durable outbox once per second. It does not enqueue old confirmations.
+
+For the controlled lost-response pilot only, set `EMAIL_SIMULATE_LOST_RESPONSE=1` before starting the process. The first successful Resend response is deliberately treated as unknown; the next poll submits the identical payload and idempotency key. Verify acceptance in Resend and arrival in the account inbox separately. Remove this flag after the pilot. Changing `RESEND_ACCOUNT` or provider does not migrate already attempted messages. Unknown submissions are not retried after 24 hours or the booking's return time.
