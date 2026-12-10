@@ -831,7 +831,13 @@ export function openBooking({ databasePath, now, staffPassword, demoOwners, emai
           requestId: key, channel: 'staff', excludeCheckoutId: replacingId, language,
         });
         const { shop } = management.publicShop(shopId);
-        assisted.enqueue(actor, checkoutSummary(row, time), shop, email, language);
+        const summary = checkoutSummary(row, time);
+        assisted.enqueue(actor, summary, shop, email, language);
+        const { message } = assisted.delivery(summary);
+        emailOutbox.enqueueMessage({
+          key: `staff-payment-link/${row.id}`, recipient: message.to, subject: message.subject,
+          content: message.content, usefulUntil: row.deadline,
+        });
         if (original) replaceCheckout.run(replacingId);
         return assisted.delivery(describeCheckout(row, time));
       });
