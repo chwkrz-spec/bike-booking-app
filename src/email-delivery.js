@@ -48,6 +48,20 @@ export function openEmailOutbox(db, { delivery, origin, now }) {
     useful_until INTEGER NOT NULL, state TEXT NOT NULL, provider TEXT, account TEXT,
     attempted_at INTEGER, reference TEXT
   ) STRICT`);
+  // Earlier confirmation-only databases linked the primary key to bookings.
+  // Preserve all delivery state while allowing other independently keyed messages.
+  if (db.prepare('PRAGMA foreign_key_list(email_outbox)').all().length) {
+    db.exec(`BEGIN IMMEDIATE;
+      ALTER TABLE email_outbox RENAME TO email_outbox_legacy;
+      CREATE TABLE email_outbox (
+        booking_id TEXT PRIMARY KEY, payload TEXT NOT NULL,
+        useful_until INTEGER NOT NULL, state TEXT NOT NULL, provider TEXT, account TEXT,
+        attempted_at INTEGER, reference TEXT
+      ) STRICT;
+      INSERT INTO email_outbox SELECT * FROM email_outbox_legacy;
+      DROP TABLE email_outbox_legacy;
+      COMMIT;`);
+  }
   const insert = db.prepare("INSERT INTO email_outbox VALUES (?, ?, ?, 'pending', NULL, NULL, NULL, NULL)");
   const select = db.prepare("SELECT * FROM email_outbox WHERE state IN ('pending', 'temporary', 'unknown', 'sending') ORDER BY rowid");
   const byBooking = db.prepare('SELECT * FROM email_outbox WHERE booking_id = ?');
@@ -57,8 +71,13 @@ export function openEmailOutbox(db, { delivery, origin, now }) {
   let running;
   return {
     enqueue({ bookingId, recipient, subject, content, usefulUntil }) {
-      const message = { key: `booking-confirmation/${bookingId}`, from: 'onboarding@resend.dev', to: recipient, subject, text: content };
+      const key = `booking-confirmation/${bookingId}`;
+      const message = { key, from: 'onboarding@resend.dev', to: recipient, subject, text: content };
       insert.run(bookingId, JSON.stringify(message), usefulUntil);
+    },
+    enqueueMessage({ key, recipient, subject, content, usefulUntil }) {
+      const message = { key, from: 'onboarding@resend.dev', to: recipient, subject, text: content };
+      insert.run(key, JSON.stringify(message), usefulUntil);
     },
     flush() {
       if (!delivery) return Promise.resolve();
@@ -80,7 +99,7 @@ export function openEmailOutbox(db, { delivery, origin, now }) {
             message = JSON.parse(row.payload);
             if (row.attempted_at === null) {
               if (!origin) { db.exec('COMMIT'); continue; }
-              message.text = message.text.replace(/(^|\s)(\/booking\/)/g, `$1${origin}$2`);
+              message.text = message.text.replace(/(^|\s)(\/(?:booking|staff-checkout|checkout-resume)\/)/g, `$1${origin}$2`);
               bindPayload.run(JSON.stringify(message), row.booking_id);
             }
             update.run('sending', delivery.provider, delivery.account, firstAttempt, null, row.booking_id);
