@@ -73,6 +73,7 @@ export function openCheckoutResumes(db, languageOf) {
   const selectByRequest = db.prepare('SELECT * FROM checkout_resume_messages WHERE request_id = ?');
   const insertMessage = db.prepare('INSERT INTO checkout_resume_messages VALUES (?, ?, ?, ?, ?)');
   const selectToken = db.prepare('SELECT * FROM checkout_resume_messages WHERE token = ?');
+  const setExpiry = db.prepare('UPDATE checkout_resume_messages SET expires_at = ? WHERE request_id = ?');
   const replaceCheckout = db.prepare('UPDATE checkout_resume_sessions SET current_checkout_id = ? WHERE id = ?');
   const updateDraft = db.prepare('UPDATE checkout_resume_sessions SET draft = ? WHERE id = ?');
 
@@ -106,8 +107,13 @@ export function openCheckoutResumes(db, languageOf) {
         const expires_at = time + linkLifetime;
         insertMessage.run(token, row.session_id, requestKey, draft.email, expires_at);
         const message = emailMessage({ token, recipient: draft.email, expires_at }, languageOf({ id: row.checkout_id }));
-        enqueue({ key: 'checkout-resume/' + row.checkout_id, recipient: draft.email, subject: message.subject, content: message.content, usefulUntil: expires_at });
+        enqueue({ key: 'checkout-resume/' + row.checkout_id, recipient: draft.email, subject: message.subject, content: message.content, usefulUntil: Number.MAX_SAFE_INTEGER });
       }
+    },
+    armExpiry(checkoutId, time) {
+      const expiresAt = time + linkLifetime;
+      setExpiry.run(expiresAt, 'expiry:' + checkoutId);
+      return expiresAt;
     },
     pendingDeadlines() {
       return pendingDeadlines.all().map(({ deadline }) => deadline);

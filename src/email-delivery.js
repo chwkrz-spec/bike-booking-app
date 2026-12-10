@@ -42,7 +42,7 @@ export function createResendDelivery({ apiKey, account, recipient, fetchImpl = f
   };
 }
 
-export function openEmailOutbox(db, { delivery, origin, now, eligible = () => true }) {
+export function openEmailOutbox(db, { delivery, origin, now, eligible = () => true, firstAttempt: onFirstAttempt = () => null }) {
   db.exec(`CREATE TABLE IF NOT EXISTS email_outbox (
     booking_id TEXT PRIMARY KEY REFERENCES bookings(id), payload TEXT NOT NULL,
     useful_until INTEGER NOT NULL, state TEXT NOT NULL, provider TEXT, account TEXT,
@@ -65,6 +65,7 @@ export function openEmailOutbox(db, { delivery, origin, now, eligible = () => tr
   const insert = db.prepare("INSERT INTO email_outbox VALUES (?, ?, ?, 'pending', NULL, NULL, NULL, NULL)");
   const select = db.prepare("SELECT * FROM email_outbox WHERE state IN ('pending', 'temporary', 'unknown', 'sending') ORDER BY rowid");
   const byBooking = db.prepare('SELECT * FROM email_outbox WHERE booking_id = ?');
+  const setUsefulUntil = db.prepare('UPDATE email_outbox SET useful_until = ? WHERE booking_id = ?');
   const bindPayload = db.prepare('UPDATE email_outbox SET payload = ? WHERE booking_id = ?');
   const finish = db.prepare("UPDATE email_outbox SET state = ?, reference = ? WHERE booking_id = ? AND state = 'sending'");
   const update = db.prepare('UPDATE email_outbox SET state = ?, provider = ?, account = ?, attempted_at = ?, reference = ? WHERE booking_id = ?');
@@ -90,7 +91,7 @@ export function openEmailOutbox(db, { delivery, origin, now, eligible = () => tr
           let message, firstAttempt;
           try {
             const row = byBooking.get(candidate.booking_id);
-            if (!['pending', 'temporary', 'unknown', 'sending'].includes(row.state) || time >= row.useful_until ||
+            if (!['pending', 'temporary', 'unknown', 'sending'].includes(row.state) || (time >= row.useful_until && !(row.attempted_at === null && JSON.parse(row.payload).key.startsWith('checkout-resume/'))) ||
                 (row.attempted_at !== null && (row.provider !== delivery.provider || row.account !== delivery.account || time - row.attempted_at >= 24 * 60 * 60 * 1000))) {
               db.exec('COMMIT');
               continue;
@@ -104,6 +105,8 @@ export function openEmailOutbox(db, { delivery, origin, now, eligible = () => tr
             message = JSON.parse(row.payload);
             if (row.attempted_at === null) {
               if (!origin) { db.exec('COMMIT'); continue; }
+              const usefulUntil = onFirstAttempt(message.key, time);
+              if (usefulUntil !== null) setUsefulUntil.run(usefulUntil, row.booking_id);
               message.text = message.text.replace(/(^|\s)(\/(?:booking|staff-checkout|checkout-resume)\/)/g, `$1${origin}$2`);
               bindPayload.run(JSON.stringify(message), row.booking_id);
             }
