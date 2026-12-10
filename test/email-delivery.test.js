@@ -112,3 +112,33 @@ test('dostęp operatora jest domyślnie wyłączony', async (t) => {
   const app = await startTestApp(t);
   assert.equal((await app.request('/api/operator/email-attempts', { headers: { Authorization: 'Bearer ' } })).status, 401);
 });
+
+test('wygasłe roszczenie po przerwaniu wysyłki pozwala odzyskać tę samą wiadomość', async (t) => {
+  const { mkdtempSync, rmSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const { tmpdir } = await import('node:os');
+  const directory = mkdtempSync(join(tmpdir(), 'email-claim-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const databasePath = join(directory, 'db.sqlite');
+  const simulator = createEmailSimulator();
+  let release;
+  const stalled = { ...simulator, async send(message) { await simulator.send(message); return new Promise(resolve => { release = resolve; }); } };
+  const app = await startTestApp(t, { databasePath, emailDelivery: stalled, publicOrigin: 'https://example.test' });
+  const offer = (await app.request('/api/offer')).body;
+  const hold = (await app.request('/api/checkouts', { method: 'POST', body: app.selection(offer) })).body;
+  const checkout = (await app.request(`/api/checkouts/${hold.id}/payment`, { method: 'POST', body: { email: 'renter@example.test', phone: '+48 500 123 456', riderHeight: 176, acceptedTerms: true } })).body;
+  const paymentId = checkout.paymentUrl.split('/').at(-1);
+  await app.request(`/api/simulator/payments/${paymentId}/pay`, { method: 'POST', body: {} });
+  await app.request('/api/payment-notifications', { method: 'POST', body: { paymentId } });
+  const pending = app.flushEmail();
+  const reopened = await startTestApp(t, { databasePath, emailDelivery: simulator, publicOrigin: 'https://example.test', operatorToken: 'operator-secret' });
+  assert.deepEqual((await reopened.request('/api/operator/email-attempts', { headers: { Authorization: 'Bearer operator-secret' } })).body, []);
+  reopened.advance(1);
+  await reopened.flushEmail();
+  assert.equal(simulator.attempts.length, 2);
+  assert.equal(simulator.accepted.length, 1);
+  assert.deepEqual(simulator.attempts[0], simulator.attempts[1]);
+  release({ status: 'unknown' });
+  await pending;
+  assert.deepEqual((await reopened.request('/api/operator/email-attempts', { headers: { Authorization: 'Bearer operator-secret' } })).body, []);
+});
