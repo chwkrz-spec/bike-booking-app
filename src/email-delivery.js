@@ -71,22 +71,22 @@ export function openEmailOutbox(db, { delivery, origin, now, eligible = () => tr
   // Inspect and migrate under one lock so concurrent startups cannot race.
   db.exec('BEGIN IMMEDIATE');
   try {
-  if (db.prepare('PRAGMA foreign_key_list(email_outbox)').all().length) {
-    const hasRetry = db.prepare('PRAGMA table_info(email_outbox)').all().some(column => column.name === 'retry_until');
-    const legacyColumns = db.prepare('PRAGMA table_info(email_outbox)').all().map(column => column.name);
-    db.exec(`ALTER TABLE email_outbox RENAME TO email_outbox_legacy;
-      CREATE TABLE email_outbox (
-        booking_id TEXT PRIMARY KEY, payload TEXT NOT NULL, useful_until INTEGER NOT NULL,
-        state TEXT NOT NULL, provider TEXT, account TEXT, attempted_at INTEGER, reference TEXT, retry_until INTEGER, claim_token TEXT, claim_until INTEGER
-      ) STRICT;
-      INSERT INTO email_outbox SELECT booking_id, payload, useful_until, state, provider, account, attempted_at, reference, ${hasRetry ? 'retry_until' : 'NULL'}, ${legacyColumns.includes('claim_token') ? 'claim_token' : 'NULL'}, ${legacyColumns.includes('claim_until') ? 'claim_until' : 'NULL'} FROM email_outbox_legacy;
-      DROP TABLE email_outbox_legacy;`);
-  }
-  const columns = db.prepare('PRAGMA table_info(email_outbox)').all().map(column => column.name);
-  for (const [name, type] of [['retry_until', 'INTEGER'], ['claim_token', 'TEXT'], ['claim_until', 'INTEGER']]) {
-    if (!columns.includes(name)) db.exec(`ALTER TABLE email_outbox ADD COLUMN ${name} ${type}`);
-  }
-  db.exec('COMMIT');
+    if (db.prepare('PRAGMA foreign_key_list(email_outbox)').all().length) {
+      const legacyColumns = db.prepare('PRAGMA table_info(email_outbox)').all().map(column => column.name);
+      const hasRetry = legacyColumns.includes('retry_until');
+      db.exec(`ALTER TABLE email_outbox RENAME TO email_outbox_legacy;
+        CREATE TABLE email_outbox (
+          booking_id TEXT PRIMARY KEY, payload TEXT NOT NULL, useful_until INTEGER NOT NULL,
+          state TEXT NOT NULL, provider TEXT, account TEXT, attempted_at INTEGER, reference TEXT, retry_until INTEGER, claim_token TEXT, claim_until INTEGER
+        ) STRICT;
+        INSERT INTO email_outbox SELECT booking_id, payload, useful_until, state, provider, account, attempted_at, reference, ${hasRetry ? 'retry_until' : 'NULL'}, ${legacyColumns.includes('claim_token') ? 'claim_token' : 'NULL'}, ${legacyColumns.includes('claim_until') ? 'claim_until' : 'NULL'} FROM email_outbox_legacy;
+        DROP TABLE email_outbox_legacy;`);
+    }
+    const columns = db.prepare('PRAGMA table_info(email_outbox)').all().map(column => column.name);
+    for (const [name, type] of [['retry_until', 'INTEGER'], ['claim_token', 'TEXT'], ['claim_until', 'INTEGER']]) {
+      if (!columns.includes(name)) db.exec(`ALTER TABLE email_outbox ADD COLUMN ${name} ${type}`);
+    }
+    db.exec('COMMIT');
   } catch (error) { db.exec('ROLLBACK'); throw error; }
   const insert = db.prepare("INSERT INTO email_outbox (booking_id, payload, useful_until, state) VALUES (?, ?, ?, 'pending')");
   const select = db.prepare("SELECT * FROM email_outbox WHERE state IN ('pending', 'temporary', 'unknown') ORDER BY rowid");
