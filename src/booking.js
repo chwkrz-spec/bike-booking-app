@@ -1001,6 +1001,8 @@ export function openBooking({ databasePath, now, staffPassword, demoOwners, emai
       return transaction(() => reconcilePayment(id, now()));
     },
     flushEmail: () => emailOutbox.flush(),
+    reviewEmailAttempts: () => emailOutbox.review(),
+    acceptEmailAttempt: (id, evidence) => emailOutbox.accept(id, evidence),
     confirmation(id) {
       const message = selectMessage.get(id);
       if (!message) throw new OperationError(404, 'Brak potwierdzenia rezerwacji.');
