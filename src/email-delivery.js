@@ -62,7 +62,7 @@ export function createResendDelivery({ apiKey, account, recipient, sender, fetch
   };
 }
 
-export function openEmailOutbox(db, { delivery, origin, now, eligible = () => true }) {
+export function openEmailOutbox(db, { delivery, origin, now, eligible = () => true, firstAttempt: onFirstAttempt = () => null }) {
   db.exec(`CREATE TABLE IF NOT EXISTS email_outbox (
     booking_id TEXT PRIMARY KEY REFERENCES bookings(id), payload TEXT NOT NULL,
     useful_until INTEGER NOT NULL, state TEXT NOT NULL, provider TEXT, account TEXT,
@@ -90,6 +90,8 @@ export function openEmailOutbox(db, { delivery, origin, now, eligible = () => tr
   const recover = db.prepare("UPDATE email_outbox SET state = 'unknown', claim_token = NULL, claim_until = NULL WHERE state = 'sending' AND (claim_until IS NULL OR claim_until <= ?)");
 
   const byBooking = db.prepare('SELECT * FROM email_outbox WHERE booking_id = ?');
+  const cancelUnattempted = db.prepare("UPDATE email_outbox SET state = 'cancelled' WHERE booking_id = ? AND attempted_at IS NULL");
+  const setUsefulUntil = db.prepare('UPDATE email_outbox SET useful_until = ? WHERE booking_id = ?');
   const bindPayload = db.prepare('UPDATE email_outbox SET payload = ? WHERE booking_id = ?');
   const finish = db.prepare("UPDATE email_outbox SET state = ?, reference = ?, claim_token = NULL, claim_until = NULL WHERE booking_id = ? AND state = 'sending' AND claim_token = ?");
   const accepted = db.prepare("UPDATE email_outbox SET state = 'accepted', reference = ?, claim_token = NULL, claim_until = NULL WHERE booking_id = ? AND state IN ('sending', 'unknown')");
@@ -123,30 +125,35 @@ export function openEmailOutbox(db, { delivery, origin, now, eligible = () => tr
           const time = now();
           // Bind the first request and account atomically across application processes.
           db.exec('BEGIN IMMEDIATE');
-          let message, firstAttempt;
+          let message;
           const token = randomUUID();
           try {
             const row = byBooking.get(candidate.booking_id);
-            if (!['pending', 'temporary', 'unknown'].includes(row.state) || time >= row.useful_until ||
-                (row.attempted_at !== null && (row.provider !== delivery.provider || row.account !== delivery.account || (row.state === 'unknown' && (row.retry_until === null || time >= row.retry_until))))) {
-              db.exec('COMMIT');
-              continue;
-            }
-            if (!eligible(JSON.parse(row.payload).key)) {
-              if (row.attempted_at === null) update.run('cancelled', null, null, null, null, row.booking_id);
-              db.exec('COMMIT');
-              continue;
-            }
-            firstAttempt = row.attempted_at ?? time;
+            const isFirstAttempt = row.attempted_at === null;
             message = JSON.parse(row.payload);
-            if (row.attempted_at === null) {
+            const waitingForResumeAttempt = isFirstAttempt && message.key.startsWith('checkout-resume/');
+            const expired = time >= row.useful_until && !waitingForResumeAttempt;
+            const wrongAccount = !isFirstAttempt && (row.provider !== delivery.provider || row.account !== delivery.account);
+            const unsafeRetry = !isFirstAttempt && row.state === 'unknown' && (row.retry_until === null || time >= row.retry_until);
+            if (!['pending', 'temporary', 'unknown'].includes(row.state) || expired || wrongAccount || unsafeRetry) {
+              db.exec('COMMIT');
+              continue;
+            }
+            if (!eligible(message.key)) {
+              cancelUnattempted.run(row.booking_id);
+              db.exec('COMMIT');
+              continue;
+            }
+            if (isFirstAttempt) {
               if (!origin) { db.exec('COMMIT'); continue; }
               message.from = delivery.sender ?? message.from;
+              const usefulUntil = onFirstAttempt(message.key, time);
+              if (usefulUntil !== null) setUsefulUntil.run(usefulUntil, row.booking_id);
               message.text = message.text.replace(/(^|\s)(\/(?:booking|staff-checkout|checkout-resume)\/)/g, `$1${origin}$2`);
               bindPayload.run(JSON.stringify(message), row.booking_id);
             }
-            const retryUntil = row.attempted_at === null && Number.isFinite(delivery.deduplicationWindowMs) && delivery.deduplicationWindowMs > 0 ? time + delivery.deduplicationWindowMs : row.retry_until;
-            update.run('sending', delivery.provider, delivery.account, firstAttempt, null, retryUntil, token, time + 30000, row.booking_id);
+            const retryUntil = isFirstAttempt && Number.isFinite(delivery.deduplicationWindowMs) && delivery.deduplicationWindowMs > 0 ? time + delivery.deduplicationWindowMs : row.retry_until;
+            update.run('sending', delivery.provider, delivery.account, row.attempted_at ?? time, null, retryUntil, token, time + 30000, row.booking_id);
             db.exec('COMMIT');
           } catch (error) { db.exec('ROLLBACK'); throw error; }
           let result;

@@ -202,3 +202,24 @@ test('Wiadomość ze wznowieniem jest w języku angielskim formularza', async (t
   assert.equal(delivery.accepted[0].subject, 'Finish your bike booking');
   assert.match(delivery.accepted[0].text, /Your private checkout link/);
 });
+
+test('Opóźniona pierwsza wysyłka rozpoczyna 24 godziny ważności, a ponowienie nie zmienia terminu', async (t) => {
+  const { createEmailSimulator } = await import('../src/email-delivery.js');
+  const delivery = createEmailSimulator({ loseFirstResponse: true });
+  const app = await startTestApp(t, { emailDelivery: delivery, publicOrigin: 'https://booking.example.test' });
+  const checkout = await begin(app);
+  await post(app, checkoutPath(checkout) + '/payment', renterDetails);
+  app.advance(15);
+  const queued = (await app.request(checkoutPath(checkout) + '/resume-message')).body;
+  app.advance(24 * 60 + 10);
+  await app.flushEmail();
+  assert.equal(delivery.accepted.length, 1);
+  const sent = (await app.request(checkoutPath(checkout) + '/resume-message')).body;
+  assert.equal(sent.resumeUrl, queued.resumeUrl);
+  assert.equal(sent.expiresAt, '2027-01-17T13:28:00.000Z');
+  assert.equal((await app.request(privateApi(sent))).status, 200);
+  app.advance(1);
+  await app.flushEmail();
+  assert.deepEqual(delivery.attempts[0], delivery.attempts[1]);
+  assert.equal((await app.request(checkoutPath(checkout) + '/resume-message')).body.expiresAt, sent.expiresAt);
+});

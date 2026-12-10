@@ -153,7 +153,8 @@ export function openBooking({ databasePath, now, staffPassword, demoOwners, emai
     if (key.startsWith('checkout-resume/')) return !isPaymentSettled(key.slice('checkout-resume/'.length));
     if (key.startsWith('staff-payment-link/')) return checkout(key.slice('staff-payment-link/'.length)).status === 'held';
     return true;
-  } });
+  }, firstAttempt: (key, time) => key.startsWith('checkout-resume/')
+    ? resumes.armExpiry(key.slice('checkout-resume/'.length), time) : null });
   const management = openShopManagement(db, { staffPassword, demoOwners, transaction });
   const refunds = openRefunds(db);
   const amendments = openBookingAmendments(db, refunds);
@@ -667,9 +668,11 @@ export function openBooking({ databasePath, now, staffPassword, demoOwners, emai
       const refund = startedRefund ?? simulator.startFullRefund(id, time);
       refundCheckout.run(current.id);
       const english = languageOf(current) === 'en';
-      insertFailureMessage.run(id, current.email, english ? 'Booking payment refund' : 'Zwrot płatności za rezerwację',
-        english ? 'We cannot fulfil your booking. We have initiated a full refund.'
-          : 'Nie możemy zrealizować Twojej rezerwacji. Zleciliśmy pełny zwrot płatności.');
+      const subject = english ? 'Booking payment refund' : 'Zwrot płatności za rezerwację';
+      const content = english ? 'We cannot fulfil your booking. We have initiated a full refund.'
+        : 'Nie możemy zrealizować Twojej rezerwacji. Zleciliśmy pełny zwrot płatności.';
+      insertFailureMessage.run(id, current.email, subject, content);
+      emailOutbox.enqueueMessage({ key: `full-refund/${id}`, recipient: current.email, subject, content, usefulUntil: Number.MAX_SAFE_INTEGER });
       return { status: 'refund_started', refundId: refund.id };
     }
 
