@@ -1,5 +1,5 @@
 import { createResendDelivery } from './email-delivery.js';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { pathToFileURL } from 'node:url';
@@ -77,6 +77,7 @@ export function createApp({
   allowSimulatedRefunds = false,
   emailDelivery,
   publicOrigin,
+  operatorToken,
 } = {}) {
   const booking = openBooking({ databasePath, now, staffPassword, demoOwners, emailDelivery, publicOrigin });
   const { management, widgets } = booking;
@@ -87,6 +88,23 @@ export function createApp({
       const path = url.pathname;
       const method = request.method;
       const checkout = path.match(/^\/api\/checkouts\/([\w-]+)$/);
+
+      if (path.startsWith('/api/operator/')) {
+        const supplied = Buffer.from(request.headers.authorization ?? '');
+        const expected = Buffer.from(`Bearer ${operatorToken ?? ''}`);
+        if (!operatorToken || supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) {
+          return json(response, 401, { error: 'Wymagane logowanie operatora.' });
+        }
+        if (path === '/api/operator/email-attempts' && method === 'GET') return json(response, 200, booking.reviewEmailAttempts());
+        const emailAttempt = path.match(/^\/api\/operator\/email-attempts\/([^/]+)\/accept$/);
+        if (emailAttempt && method === 'POST') {
+          const input = await staffBody(request);
+          if (typeof input.evidence !== 'string' || !input.evidence.trim() || input.evidence.length > 1000) throw new OperationError(400, 'Podaj dowód przyjęcia przez dostawcę.');
+          if (!booking.acceptEmailAttempt(decodeURIComponent(emailAttempt[1]), input.evidence.trim())) throw new OperationError(404, 'Nie znaleziono nieznanej próby.');
+          return json(response, 200, { accepted: true });
+        }
+        return json(response, 404, { error: 'Nie znaleziono strony.' });
+      }
 
       if (path === '/staff' || path === '/staff/owner-dashboard' || path.startsWith('/api/staff/')) {
         const actor = management.authenticate(request.headers.authorization);
@@ -336,7 +354,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     loseFirstResponse: process.env.EMAIL_SIMULATE_LOST_RESPONSE === '1',
   }) : undefined;
   if (emailDelivery && !process.env.PUBLIC_ORIGIN) throw new Error('PUBLIC_ORIGIN is required for email delivery');
-  const server = createApp({ databasePath: process.env.BOOKING_DATABASE ?? 'booking.sqlite', staffPassword, emailDelivery, publicOrigin: process.env.PUBLIC_ORIGIN });
+  const server = createApp({ databasePath: process.env.BOOKING_DATABASE ?? 'booking.sqlite', staffPassword, emailDelivery, publicOrigin: process.env.PUBLIC_ORIGIN, operatorToken: process.env.EMAIL_OPERATOR_TOKEN });
   server.listen(port, '127.0.0.1', () => {
     const origin = 'http://127.0.0.1:' + server.address().port;
     console.log('Widżet pokazowy: ' + origin);
