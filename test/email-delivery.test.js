@@ -206,3 +206,65 @@ test('wygasłe roszczenie po przerwaniu wysyłki pozwala odzyskać tę samą wia
   await pending;
   assert.deepEqual((await reopened.request('/api/operator/email-attempts', { headers: { Authorization: 'Bearer operator-secret' } })).body, []);
 });
+
+test('zweryfikowany nadawca wysyła potwierdzenie na adres osoby wynajmującej', async (t) => {
+  const { createResendDelivery } = await import('../src/email-delivery.js');
+  const requests = [];
+  const delivery = createResendDelivery({ apiKey: 'test', account: 'pilot', sender: 'bookings@example.com', fetchImpl: async (url, options) => {
+    requests.push({ url, options });
+    return { ok: true, json: async () => ({ id: 'accepted-1' }) };
+  } });
+  const app = await startTestApp(t, { emailDelivery: delivery, publicOrigin: 'https://rental.example.com' });
+  const offer = (await app.request('/api/offer')).body;
+  const hold = (await app.request('/api/checkouts', { method: 'POST', body: app.selection(offer) })).body;
+  const checkout = (await app.request(`/api/checkouts/${hold.id}/payment`, { method: 'POST', body: { email: 'renter@example.test', phone: '+48 500 123 456', riderHeight: 176, acceptedTerms: true } })).body;
+  const paymentId = checkout.paymentUrl.split('/').at(-1);
+  await app.request(`/api/simulator/payments/${paymentId}/pay`, { method: 'POST', body: {} });
+  await app.request('/api/payment-notifications', { method: 'POST', body: { paymentId } });
+  await app.flushEmail();
+  assert.equal(requests.length, 1);
+  const body = JSON.parse(requests[0].options.body);
+  assert.equal(body.from, 'bookings@example.com');
+  assert.deepEqual(body.to, ['renter@example.test']);
+  assert.match(body.text, /https:\/\/rental\.example\.com\/booking\//);
+});
+
+test('konfiguracja nadawcy i adresu publicznego odrzuca niebezpieczne wartości', async () => {
+  const { createResendDelivery, validateEmailOrigin } = await import('../src/email-delivery.js');
+  const config = { apiKey: 'test', account: 'pilot' };
+  assert.throws(() => createResendDelivery(config));
+  assert.throws(() => createResendDelivery({ ...config, sender: 'invalid' }));
+  assert.throws(() => createResendDelivery({ ...config, sender: 'mail@example.com', recipient: 'pilot@example.com' }));
+  assert.throws(() => validateEmailOrigin('http://rental.example.com', false));
+  assert.throws(() => validateEmailOrigin('https://localhost', false));
+  assert.throws(() => validateEmailOrigin('https://user:pass@example.com/path', false));
+  assert.equal(validateEmailOrigin('https://rental.example.com/', false), 'https://rental.example.com');
+  assert.equal(validateEmailOrigin('http://127.0.0.1:3000', true), 'http://127.0.0.1:3000');
+});
+
+test('ponowienie zachowuje nadawcę i link mimo zmiany konfiguracji', async (t) => {
+  const { mkdtempSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { createResendDelivery } = await import('../src/email-delivery.js');
+  const directory = mkdtempSync(join(tmpdir(), 'bike29-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const databasePath = join(directory, 'booking.sqlite');
+  const requests = [];
+  const fetchImpl = async (_, options) => { requests.push(options); return { ok: true, json: async () => ({ id: 'one' }) }; };
+  const first = createResendDelivery({ apiKey: 'test', account: 'pilot', sender: 'first@example.com', fetchImpl, loseFirstResponse: true });
+  const app = await startTestApp(t, { databasePath, emailDelivery: first, publicOrigin: 'https://first.example.com' });
+  const offer = (await app.request('/api/offer')).body;
+  const hold = (await app.request('/api/checkouts', { method: 'POST', body: app.selection(offer) })).body;
+  const checkout = (await app.request(`/api/checkouts/${hold.id}/payment`, { method: 'POST', body: { email: 'renter@example.test', phone: '+48 500 123 456', riderHeight: 176, acceptedTerms: true } })).body;
+  const paymentId = checkout.paymentUrl.split('/').at(-1);
+  await app.request(`/api/simulator/payments/${paymentId}/pay`, { method: 'POST', body: {} });
+  await app.request('/api/payment-notifications', { method: 'POST', body: { paymentId } });
+  await app.flushEmail();
+  const second = createResendDelivery({ apiKey: 'test', account: 'pilot', sender: 'second@example.com', fetchImpl });
+  const reopened = await startTestApp(t, { databasePath, emailDelivery: second, publicOrigin: 'https://second.example.com' });
+  await reopened.flushEmail();
+  assert.equal(requests.length, 2);
+  assert.equal(requests[0].body, requests[1].body);
+  assert.equal(requests[0].headers['Idempotency-Key'], requests[1].headers['Idempotency-Key']);
+});

@@ -1,4 +1,4 @@
-import { createResendDelivery } from './email-delivery.js';
+import { createResendDelivery, validateEmailOrigin } from './email-delivery.js';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
@@ -350,11 +350,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const port = Number(process.env.PORT ?? 3000);
   const staffPassword = process.env.DEMO_STAFF_PASSWORD ?? randomBytes(12).toString('hex');
   const emailDelivery = process.env.RESEND_API_KEY ? createResendDelivery({
-    apiKey: process.env.RESEND_API_KEY, account: process.env.RESEND_ACCOUNT, recipient: process.env.EMAIL_PILOT_RECIPIENT,
+    apiKey: process.env.RESEND_API_KEY, account: process.env.RESEND_ACCOUNT, recipient: process.env.EMAIL_PILOT_RECIPIENT, sender: process.env.RESEND_SENDER,
     loseFirstResponse: process.env.EMAIL_SIMULATE_LOST_RESPONSE === '1',
   }) : undefined;
-  if (emailDelivery && !process.env.PUBLIC_ORIGIN) throw new Error('PUBLIC_ORIGIN is required for email delivery');
-  const server = createApp({ databasePath: process.env.BOOKING_DATABASE ?? 'booking.sqlite', staffPassword, emailDelivery, publicOrigin: process.env.PUBLIC_ORIGIN, operatorToken: process.env.EMAIL_OPERATOR_TOKEN });
+  const publicOrigin = emailDelivery ? validateEmailOrigin(process.env.PUBLIC_ORIGIN, emailDelivery.sender.toLowerCase() === 'onboarding@resend.dev') : process.env.PUBLIC_ORIGIN;
+  const server = createApp({ databasePath: process.env.BOOKING_DATABASE ?? 'booking.sqlite', staffPassword, emailDelivery, publicOrigin, operatorToken: process.env.EMAIL_OPERATOR_TOKEN });
   server.listen(port, '127.0.0.1', () => {
     const origin = 'http://127.0.0.1:' + server.address().port;
     console.log('Widżet pokazowy: ' + origin);
