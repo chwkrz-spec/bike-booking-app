@@ -153,7 +153,8 @@ export function openBooking({ databasePath, now, staffPassword, demoOwners, emai
     if (key.startsWith('checkout-resume/')) return !isPaymentSettled(key.slice('checkout-resume/'.length));
     if (key.startsWith('staff-payment-link/')) return checkout(key.slice('staff-payment-link/'.length)).status === 'held';
     return true;
-  } });
+  }, firstAttempt: (key, time) => key.startsWith('checkout-resume/')
+    ? resumes.armExpiry(key.slice('checkout-resume/'.length), time) : null });
   const management = openShopManagement(db, { staffPassword, demoOwners, transaction });
   const refunds = openRefunds(db);
   const amendments = openBookingAmendments(db, refunds);

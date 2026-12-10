@@ -1,7 +1,24 @@
 import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { startTestApp } from './support.js';
-import { createEmailSimulator } from '../src/email-delivery.js';
+import { createEmailSimulator, openEmailOutbox } from '../src/email-delivery.js';
+
+test('Nieaktualna wiadomość przed pierwszą próbą zostaje trwale wycofana z kolejki', async (t) => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  db.exec('CREATE TABLE bookings (id TEXT PRIMARY KEY) STRICT');
+  const delivery = createEmailSimulator();
+  let eligible = false;
+  const outbox = openEmailOutbox(db, { delivery, origin: 'https://example.test', now: () => 1, eligible: () => eligible });
+  outbox.enqueueMessage({ key: 'checkout-resume/test', recipient: 'renter@example.test', subject: 'Test', content: '/checkout-resume/test', usefulUntil: 100 });
+
+  await outbox.flush();
+  eligible = true;
+  await outbox.flush();
+
+  assert.equal(delivery.attempts.length, 0);
+});
 
 test('zweryfikowana płatność kolejkuje jedno potwierdzenie, a utracona odpowiedź pozwala na bezpieczne ponowienie', async (t) => {
   const delivery = createEmailSimulator({ loseFirstResponse: true });
