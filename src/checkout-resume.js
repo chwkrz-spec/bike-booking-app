@@ -95,20 +95,18 @@ export function openCheckoutResumes(db, languageOf) {
     hasRequest(checkoutId) {
       return Boolean(selectRequest.get(checkoutId));
     },
-    flush(time, isPaid) {
+    flush(time, isPaid, enqueue) {
       for (const row of dueRequests.all(time)) {
         deleteRequest.run(row.checkout_id);
         if (row.status !== 'payment' || isPaid(row.checkout_id)) continue;
         const requestKey = 'expiry:' + row.checkout_id;
         if (selectMessage.get(row.session_id, requestKey)) continue;
         const draft = JSON.parse(row.draft);
-        insertMessage.run(
-          randomBytes(32).toString('base64url'),
-          row.session_id,
-          requestKey,
-          draft.email,
-          time + linkLifetime,
-        );
+        const token = randomBytes(32).toString('base64url');
+        const expires_at = time + linkLifetime;
+        insertMessage.run(token, row.session_id, requestKey, draft.email, expires_at);
+        const message = emailMessage({ token, recipient: draft.email, expires_at }, languageOf({ id: row.checkout_id }));
+        enqueue({ key: 'checkout-resume/' + row.checkout_id, recipient: draft.email, subject: message.subject, content: message.content, usefulUntil: expires_at });
       }
     },
     pendingDeadlines() {

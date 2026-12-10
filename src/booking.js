@@ -149,7 +149,11 @@ export function openBooking({ databasePath, now, staffPassword, demoOwners, emai
     ) STRICT;
     CREATE INDEX IF NOT EXISTS checkout_shop_period ON checkouts(shop_id, return_at);
   `);
-  const emailOutbox = openEmailOutbox(db, { delivery: emailDelivery, origin: publicOrigin ?? '', now });
+  const emailOutbox = openEmailOutbox(db, { delivery: emailDelivery, origin: publicOrigin ?? '', now, eligible: (key) => {
+    if (key.startsWith('checkout-resume/')) return !isPaymentSettled(key.slice('checkout-resume/'.length));
+    if (key.startsWith('staff-payment-link/')) return checkout(key.slice('staff-payment-link/'.length)).status === 'held';
+    return true;
+  } });
   const management = openShopManagement(db, { staffPassword, demoOwners, transaction });
   const refunds = openRefunds(db);
   const amendments = openBookingAmendments(db, refunds);
@@ -168,7 +172,7 @@ export function openBooking({ databasePath, now, staffPassword, demoOwners, emai
   }
 
   function flushResumes(time = now()) {
-    resumes.flush(time, isPaymentSettled);
+    resumes.flush(time, isPaymentSettled, (message) => emailOutbox.enqueueMessage(message));
   }
 
   function scheduleResumeFlush(delayMs = holdDuration) {
@@ -1000,7 +1004,7 @@ export function openBooking({ databasePath, now, staffPassword, demoOwners, emai
       }
       return transaction(() => reconcilePayment(id, now()));
     },
-    flushEmail: () => emailOutbox.flush(),
+    flushEmail: () => { transaction(() => flushResumes(now())); return emailOutbox.flush(); },
     confirmation(id) {
       const message = selectMessage.get(id);
       if (!message) throw new OperationError(404, 'Brak potwierdzenia rezerwacji.');

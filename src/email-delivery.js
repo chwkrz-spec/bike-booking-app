@@ -42,7 +42,7 @@ export function createResendDelivery({ apiKey, account, recipient, fetchImpl = f
   };
 }
 
-export function openEmailOutbox(db, { delivery, origin, now }) {
+export function openEmailOutbox(db, { delivery, origin, now, eligible = () => true }) {
   db.exec(`CREATE TABLE IF NOT EXISTS email_outbox (
     booking_id TEXT PRIMARY KEY REFERENCES bookings(id), payload TEXT NOT NULL,
     useful_until INTEGER NOT NULL, state TEXT NOT NULL, provider TEXT, account TEXT,
@@ -92,6 +92,11 @@ export function openEmailOutbox(db, { delivery, origin, now }) {
             const row = byBooking.get(candidate.booking_id);
             if (!['pending', 'temporary', 'unknown', 'sending'].includes(row.state) || time >= row.useful_until ||
                 (row.attempted_at !== null && (row.provider !== delivery.provider || row.account !== delivery.account || time - row.attempted_at >= 24 * 60 * 60 * 1000))) {
+              db.exec('COMMIT');
+              continue;
+            }
+            if (!eligible(JSON.parse(row.payload).key)) {
+              if (row.attempted_at === null) update.run('cancelled', null, null, null, null, row.booking_id);
               db.exec('COMMIT');
               continue;
             }
