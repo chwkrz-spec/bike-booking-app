@@ -250,3 +250,20 @@ test('Angielski link płatniczy po ponownym uruchomieniu zachowuje język i term
   assert.match(delivery.accepted[0].text, /Total: 20,00\sPLN/);
   assert.ok(delivery.accepted[0].text.includes('https://example.test' + sent.body.checkoutUrl));
 });
+
+test('Korekta przed dostarczeniem wysyła tylko aktualny link płatniczy', async (t) => {
+  const { createEmailSimulator } = await import('../src/email-delivery.js');
+  const delivery = createEmailSimulator();
+  const app = await startTestApp(t, { emailDelivery: delivery, publicOrigin: 'https://example.test' });
+  const offer = (await app.request('/api/offer')).body;
+  const selection = app.selection(offer);
+  const original = await send(app, { ...selection, requestId: randomUUID() });
+  const corrected = { ...selection, email, requestId: randomUUID(), returnAt: '2027-01-15T15:00:00.000Z' };
+  const path = shopPath(selection.shopId, 'payment-links/' + original.body.checkout.id + '/replace');
+  const replacement = await post(app, path, corrected, staff);
+  assert.equal(replacement.status, 201);
+  assert.deepEqual(await post(app, path, corrected, staff), replacement);
+  await app.flushEmail();
+  assert.equal(delivery.accepted.length, 1);
+  assert.ok(delivery.accepted[0].text.includes('https://example.test' + replacement.body.checkoutUrl));
+});
