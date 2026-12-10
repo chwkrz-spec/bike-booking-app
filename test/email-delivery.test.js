@@ -67,13 +67,16 @@ test('oczekujące potwierdzenie przetrwa ponowne otwarcie bazy, a błąd dostawc
   const directory = mkdtempSync(join(tmpdir(), 'bike24-test-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const databasePath = join(directory, 'booking.sqlite');
-  const app = await startTestApp(t, { databasePath, publicOrigin: 'https://example.test' });
+  const failedDelivery = createEmailSimulator({ outcome: 'temporary' });
+  const app = await startTestApp(t, { databasePath, emailDelivery: failedDelivery, publicOrigin: 'https://example.test' });
   const offer = (await app.request('/api/offer')).body;
   const hold = (await app.request('/api/checkouts', { method: 'POST', body: app.selection(offer) })).body;
   const checkout = (await app.request(`/api/checkouts/${hold.id}/payment`, { method: 'POST', body: { email: 'renter@example.test', phone: '+48 500 123 456', riderHeight: 176, acceptedTerms: true } })).body;
   const paymentId = checkout.paymentUrl.split('/').at(-1);
   await app.request(`/api/simulator/payments/${paymentId}/pay`, { method: 'POST', body: {} });
   await app.request('/api/payment-notifications', { method: 'POST', body: { paymentId } });
+  await app.flushEmail();
+  assert.equal(failedDelivery.attempts.length, 1);
   const delivery = createEmailSimulator({ outcome: 'temporary' });
   const reopened = await startTestApp(t, { databasePath, emailDelivery: delivery, publicOrigin: 'https://example.test' });
   await reopened.flushEmail();
@@ -267,4 +270,64 @@ test('ponowienie zachowuje nadawcę i link mimo zmiany konfiguracji', async (t) 
   assert.equal(requests.length, 2);
   assert.equal(requests[0].body, requests[1].body);
   assert.equal(requests[0].headers['Idempotency-Key'], requests[1].headers['Idempotency-Key']);
+});
+
+test('nieznany wynik pozostaje do wyjaśnienia po późniejszym błędzie dostawcy', async (t) => {
+  for (const failure of ['temporary', 'rejected']) {
+    const db = new DatabaseSync(':memory:');
+    const attempts = [];
+    let time = 100;
+    const delivery = { provider: 'test', account: 'one', deduplicationWindowMs: 100, async send(message) {
+      attempts.push(message); return { status: attempts.length === 1 ? 'unknown' : failure };
+    } };
+    const outbox = openEmailOutbox(db, { delivery, origin: 'https://example.test', now: () => time });
+    outbox.enqueueMessage({ key: 'test', recipient: 'renter@example.test', subject: 'Test', content: 'Test', usefulUntil: 10000 });
+    await outbox.flush();
+    await outbox.flush();
+    time = 201;
+    await outbox.flush();
+    assert.equal(attempts.length, 2);
+    assert.equal(outbox.review().length, 1);
+    db.close();
+  }
+});
+
+
+test('potwierdzenia sprzed konfiguracji dostawcy nie są wysyłane po jego włączeniu', async (t) => {
+  const { mkdtempSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const directory = mkdtempSync(join(tmpdir(), 'email-no-backfill-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const databasePath = join(directory, 'db.sqlite');
+  const app = await startTestApp(t, { databasePath, publicOrigin: 'https://example.test' });
+  const offer = (await app.request('/api/offer')).body;
+  const hold = (await app.request('/api/checkouts', { method: 'POST', body: app.selection(offer) })).body;
+  const checkout = (await app.request(`/api/checkouts/${hold.id}/payment`, { method: 'POST', body: { email: 'renter@example.test', phone: '+48 500 123 456', riderHeight: 176, acceptedTerms: true } })).body;
+  const paymentId = checkout.paymentUrl.split('/').at(-1);
+  await app.request(`/api/simulator/payments/${paymentId}/pay`, { method: 'POST', body: {} });
+  await app.request('/api/payment-notifications', { method: 'POST', body: { paymentId } });
+  const delivery = createEmailSimulator();
+  const reopened = await startTestApp(t, { databasePath, emailDelivery: delivery, publicOrigin: 'https://example.test' });
+  await reopened.flushEmail();
+  assert.equal(delivery.attempts.length, 0);
+  assert.equal((await reopened.request(`/api/checkouts/${hold.id}/confirmation`)).body.to, 'renter@example.test');
+});
+
+
+test('zamknięcie serwera czeka na wynik aktywnej wysyłki', async (t) => {
+  let release;
+  const delivery = { provider: 'test', account: 'one', deduplicationWindowMs: 86400000,
+    send: () => new Promise(resolve => { release = resolve; }) };
+  const app = await startTestApp(t, { emailDelivery: delivery, publicOrigin: 'https://example.test' });
+  const offer = (await app.request('/api/offer')).body;
+  const hold = (await app.request('/api/checkouts', { method: 'POST', body: app.selection(offer) })).body;
+  const checkout = (await app.request(`/api/checkouts/${hold.id}/payment`, { method: 'POST', body: { email: 'renter@example.test', phone: '+48 500 123 456', riderHeight: 176, acceptedTerms: true } })).body;
+  const paymentId = checkout.paymentUrl.split('/').at(-1);
+  await app.request(`/api/simulator/payments/${paymentId}/pay`, { method: 'POST', body: {} });
+  await app.request('/api/payment-notifications', { method: 'POST', body: { paymentId } });
+  const pending = app.flushEmail();
+  await new Promise(resolve => { app.server.close(resolve); app.server.closeAllConnections(); });
+  release({ status: 'accepted', reference: 'receipt' });
+  await assert.doesNotReject(pending);
 });

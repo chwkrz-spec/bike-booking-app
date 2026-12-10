@@ -236,12 +236,12 @@ test('Angielski link płatniczy po ponownym uruchomieniu zachowuje język i term
   const directory = mkdtempSync(join(tmpdir(), 'bike26-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const databasePath = join(directory, 'booking.sqlite');
-  const app = await startTestApp(t, { databasePath, publicOrigin: 'https://example.test' });
+  const delivery = createEmailSimulator();
+  const app = await startTestApp(t, { databasePath, emailDelivery: delivery, publicOrigin: 'https://example.test' });
   const offer = (await app.request('/api/offer')).body;
   await post(app, shopPath(offer.shop.id, 'renter-copy'), { nameEn: 'Warsaw bike shop', termsEn: 'Please return the bikes.' }, staff);
   const sent = await send(app, { ...app.selection(offer), language: 'en', requestId: randomUUID() });
   assert.equal(sent.status, 201);
-  const delivery = createEmailSimulator();
   const reopened = await startTestApp(t, { databasePath, emailDelivery: delivery, publicOrigin: 'https://example.test' });
   await reopened.flushEmail();
   assert.equal(delivery.accepted.length, 1);

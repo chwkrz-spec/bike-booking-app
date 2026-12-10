@@ -1144,10 +1144,10 @@ export function openBooking({ databasePath, now, staffPassword, demoOwners, emai
           substitutionRevision: row.revision ?? 0,
         }));
     },
-    close() {
+    async close() {
       for (const timer of timers) clearTimeout(timer);
       timers.clear();
-      db.close();
+      try { await emailOutbox.wait(); } finally { db.close(); }
     },
   };
 }

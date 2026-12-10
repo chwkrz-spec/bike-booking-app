@@ -223,3 +223,22 @@ test('Opóźniona pierwsza wysyłka rozpoczyna 24 godziny ważności, a ponowien
   assert.deepEqual(delivery.attempts[0], delivery.attempts[1]);
   assert.equal((await app.request(checkoutPath(checkout) + '/resume-message')).body.expiresAt, sent.expiresAt);
 });
+
+test('Odrzucona tymczasowo próba przesuwa ważność linku przy kolejnym wysłaniu', async (t) => {
+  const attempts = [];
+  const delivery = { provider: 'test', account: 'one', deduplicationWindowMs: 86400000, async send(message) {
+    attempts.push(structuredClone(message));
+    return attempts.length === 1 ? { status: 'temporary' } : { status: 'accepted', reference: 'receipt' };
+  } };
+  const app = await startTestApp(t, { emailDelivery: delivery, publicOrigin: 'https://booking.example.test' });
+  const checkout = await begin(app);
+  await post(app, checkoutPath(checkout) + '/payment', renterDetails);
+  app.advance(15);
+  await app.flushEmail();
+  const first = (await app.request(checkoutPath(checkout) + '/resume-message')).body;
+  app.advance(60);
+  await app.flushEmail();
+  const sent = (await app.request(checkoutPath(checkout) + '/resume-message')).body;
+  assert.deepEqual(attempts[0], attempts[1]);
+  assert.equal(Date.parse(sent.expiresAt) - Date.parse(first.expiresAt), 3600000);
+});

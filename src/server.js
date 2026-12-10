@@ -340,9 +340,9 @@ export function createApp({
   });
 
   server.flushEmail = () => booking.flushEmail();
-  const emailTimer = emailDelivery && setInterval(() => { void booking.flushEmail(); }, 1000);
+  const emailTimer = emailDelivery && setInterval(() => { void booking.flushEmail().catch(error => console.error('Email delivery flush failed:', error)); }, 1000);
   emailTimer?.unref();
-  server.on('close', () => { clearInterval(emailTimer); booking.close(); });
+  server.on('close', () => { clearInterval(emailTimer); void booking.close().catch(error => console.error('Email shutdown failed:', error)); });
   return server;
 }
 

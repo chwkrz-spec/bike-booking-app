@@ -68,23 +68,26 @@ export function openEmailOutbox(db, { delivery, origin, now, eligible = () => tr
     useful_until INTEGER NOT NULL, state TEXT NOT NULL, provider TEXT, account TEXT,
     attempted_at INTEGER, reference TEXT
   ) STRICT`);
-  // Preserve previous delivery data while removing the booking-only foreign key.
+  // Inspect and migrate under one lock so concurrent startups cannot race.
+  db.exec('BEGIN IMMEDIATE');
+  try {
   if (db.prepare('PRAGMA foreign_key_list(email_outbox)').all().length) {
     const hasRetry = db.prepare('PRAGMA table_info(email_outbox)').all().some(column => column.name === 'retry_until');
-    db.exec(`BEGIN IMMEDIATE;
-      ALTER TABLE email_outbox RENAME TO email_outbox_legacy;
+    const legacyColumns = db.prepare('PRAGMA table_info(email_outbox)').all().map(column => column.name);
+    db.exec(`ALTER TABLE email_outbox RENAME TO email_outbox_legacy;
       CREATE TABLE email_outbox (
         booking_id TEXT PRIMARY KEY, payload TEXT NOT NULL, useful_until INTEGER NOT NULL,
-        state TEXT NOT NULL, provider TEXT, account TEXT, attempted_at INTEGER, reference TEXT, retry_until INTEGER
+        state TEXT NOT NULL, provider TEXT, account TEXT, attempted_at INTEGER, reference TEXT, retry_until INTEGER, claim_token TEXT, claim_until INTEGER
       ) STRICT;
-      INSERT INTO email_outbox SELECT booking_id, payload, useful_until, state, provider, account, attempted_at, reference, ${hasRetry ? 'retry_until' : 'NULL'} FROM email_outbox_legacy;
-      DROP TABLE email_outbox_legacy;
-      COMMIT;`);
+      INSERT INTO email_outbox SELECT booking_id, payload, useful_until, state, provider, account, attempted_at, reference, ${hasRetry ? 'retry_until' : 'NULL'}, ${legacyColumns.includes('claim_token') ? 'claim_token' : 'NULL'}, ${legacyColumns.includes('claim_until') ? 'claim_until' : 'NULL'} FROM email_outbox_legacy;
+      DROP TABLE email_outbox_legacy;`);
   }
   const columns = db.prepare('PRAGMA table_info(email_outbox)').all().map(column => column.name);
   for (const [name, type] of [['retry_until', 'INTEGER'], ['claim_token', 'TEXT'], ['claim_until', 'INTEGER']]) {
     if (!columns.includes(name)) db.exec(`ALTER TABLE email_outbox ADD COLUMN ${name} ${type}`);
   }
+  db.exec('COMMIT');
+  } catch (error) { db.exec('ROLLBACK'); throw error; }
   const insert = db.prepare("INSERT INTO email_outbox (booking_id, payload, useful_until, state) VALUES (?, ?, ?, 'pending')");
   const select = db.prepare("SELECT * FROM email_outbox WHERE state IN ('pending', 'temporary', 'unknown') ORDER BY rowid");
   const recover = db.prepare("UPDATE email_outbox SET state = 'unknown', claim_token = NULL, claim_until = NULL WHERE state = 'sending' AND (claim_until IS NULL OR claim_until <= ?)");
@@ -108,14 +111,17 @@ export function openEmailOutbox(db, { delivery, origin, now, eligible = () => tr
       return accept.run(evidence, messageId).changes === 1;
     },
     enqueue({ bookingId, recipient, subject, content, usefulUntil }) {
+      if (!delivery) return;
       const key = `booking-confirmation/${bookingId}`;
       const message = { key, from: 'onboarding@resend.dev', to: recipient, subject, text: content };
       insert.run(bookingId, JSON.stringify(message), usefulUntil);
     },
     enqueueMessage({ key, recipient, subject, content, usefulUntil }) {
+      if (!delivery) return;
       const message = { key, from: 'onboarding@resend.dev', to: recipient, subject, text: content };
       insert.run(key, JSON.stringify(message), usefulUntil);
     },
+    wait() { return running ?? Promise.resolve(); },
     flush() {
       recover.run(now());
       if (!delivery) return Promise.resolve();
@@ -125,13 +131,14 @@ export function openEmailOutbox(db, { delivery, origin, now, eligible = () => tr
           const time = now();
           // Bind the first request and account atomically across application processes.
           db.exec('BEGIN IMMEDIATE');
-          let message;
+          let message, hadUnknown;
           const token = randomUUID();
           try {
             const row = byBooking.get(candidate.booking_id);
             const isFirstAttempt = row.attempted_at === null;
+            hadUnknown = row.state === 'unknown';
             message = JSON.parse(row.payload);
-            const waitingForResumeAttempt = isFirstAttempt && message.key.startsWith('checkout-resume/');
+            const waitingForResumeAttempt = (isFirstAttempt || row.state === 'temporary') && message.key.startsWith('checkout-resume/');
             const expired = time >= row.useful_until && !waitingForResumeAttempt;
             const wrongAccount = !isFirstAttempt && (row.provider !== delivery.provider || row.account !== delivery.account);
             const unsafeRetry = !isFirstAttempt && row.state === 'unknown' && (row.retry_until === null || time >= row.retry_until);
@@ -144,9 +151,9 @@ export function openEmailOutbox(db, { delivery, origin, now, eligible = () => tr
               db.exec('COMMIT');
               continue;
             }
-            if (isFirstAttempt) {
+            if (isFirstAttempt || row.state === 'temporary') {
               if (!origin) { db.exec('COMMIT'); continue; }
-              message.from = delivery.sender ?? message.from;
+              if (isFirstAttempt) message.from = delivery.sender ?? message.from;
               const usefulUntil = onFirstAttempt(message.key, time);
               if (usefulUntil !== null) setUsefulUntil.run(usefulUntil, row.booking_id);
               message.text = message.text.replace(/(^|\s)(\/(?:booking|staff-checkout|checkout-resume)\/)/g, `$1${origin}$2`);
@@ -160,7 +167,7 @@ export function openEmailOutbox(db, { delivery, origin, now, eligible = () => tr
           try { result = await delivery.send(message); } catch { result = { status: 'unknown' }; }
           const state = ['accepted', 'temporary', 'rejected', 'unknown'].includes(result?.status) ? result.status : 'unknown';
           if (state === 'accepted' && result?.reference) accepted.run(result.reference, candidate.booking_id);
-          else finish.run(state === 'accepted' ? 'unknown' : state, result?.reference ?? null, candidate.booking_id, token);
+          else finish.run(state === 'accepted' || hadUnknown ? 'unknown' : state, result?.reference ?? null, candidate.booking_id, token);
         }
       })().finally(() => { running = undefined; });
       return running;
