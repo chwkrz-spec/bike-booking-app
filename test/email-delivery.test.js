@@ -82,6 +82,53 @@ test('oczekujące potwierdzenie przetrwa ponowne otwarcie bazy, a błąd dostawc
   assert.equal((await reopened.request(`/api/checkouts/${hold.id}/confirmation`)).body.to, 'renter@example.test');
 });
 
+test('spóźniona płatność skutkuje jedną wiadomością o pełnym zwrocie mimo ponowień powiadomienia', async (t) => {
+  const delivery = createEmailSimulator();
+  const app = await startTestApp(t, { emailDelivery: delivery, publicOrigin: 'https://example.test' });
+  const offer = (await app.request('/api/offer')).body;
+  const hold = (await app.request('/api/checkouts', { method: 'POST', body: app.selection(offer) })).body;
+  const checkout = (await app.request(`/api/checkouts/${hold.id}/payment`, { method: 'POST', body: { email: 'renter@example.test', phone: '+48 500 123 456', riderHeight: 176, acceptedTerms: true } })).body;
+  const paymentId = checkout.paymentUrl.split('/').at(-1);
+  await app.request(`/api/simulator/payments/${paymentId}/pay`, { method: 'POST', body: {} });
+  app.advance(120);
+  await app.flushEmail();
+  assert.equal(delivery.accepted.length, 0);
+  const responses = await Promise.all([1, 2, 3].map(() => app.request('/api/payment-notifications', { method: 'POST', body: { paymentId } })));
+  assert.equal(responses[0].body.status, 'refund_started');
+  assert.deepEqual(responses[1].body, responses[0].body);
+  assert.deepEqual(responses[2].body, responses[0].body);
+  await app.flushEmail();
+  await app.request('/api/payment-notifications', { method: 'POST', body: { paymentId } });
+  await app.flushEmail();
+  assert.equal(delivery.accepted.length, 1);
+  assert.equal(delivery.accepted[0].to, 'renter@example.test');
+  assert.equal(delivery.accepted[0].subject, 'Zwrot płatności za rezerwację');
+  assert.match(delivery.accepted[0].text, /Zleciliśmy pełny zwrot płatności/);
+});
+
+test('osoba wynajmująca z formularza EN otrzymuje informację o zwrocie po angielsku', async (t) => {
+  const delivery = createEmailSimulator({ loseFirstResponse: true });
+  const app = await startTestApp(t, { emailDelivery: delivery, publicOrigin: 'https://example.test' });
+  const offer = (await app.request('/api/offer')).body;
+  const { staffAuthorization } = await import('./support.js');
+  await app.request(`/api/staff/shops/${offer.shop.id}/renter-copy`, { method: 'POST', headers: { authorization: staffAuthorization }, body: { termsEn: 'Please return the bikes before closing.' } });
+  const hold = (await app.request('/api/checkouts', { method: 'POST', body: { ...app.selection(offer), language: 'en' } })).body;
+  const checkout = (await app.request(`/api/checkouts/${hold.id}/payment`, { method: 'POST', body: { email: 'english@example.test', phone: '+48 500 123 456', riderHeight: 176, acceptedTerms: true } })).body;
+  const paymentId = checkout.paymentUrl.split('/').at(-1);
+  await app.request(`/api/simulator/payments/${paymentId}/pay`, { method: 'POST', body: {} });
+  app.advance(120);
+  const result = await app.request('/api/payment-notifications', { method: 'POST', body: { paymentId } });
+  assert.equal(result.body.status, 'refund_started');
+  await app.flushEmail();
+  await app.flushEmail();
+  assert.equal(delivery.accepted.length, 1);
+  assert.equal(delivery.attempts.length, 2);
+  assert.deepEqual(delivery.attempts[0], delivery.attempts[1]);
+  assert.equal(delivery.accepted[0].to, 'english@example.test');
+  assert.equal(delivery.accepted[0].subject, 'Booking payment refund');
+  assert.match(delivery.accepted[0].text, /initiated a full refund/);
+});
+
 test('operator widzi nieznaną próbę i zapisuje akceptację tylko po podaniu dowodu', async (t) => {
   const delivery = createEmailSimulator({ loseFirstResponse: true });
   const app = await startTestApp(t, { emailDelivery: delivery, publicOrigin: 'https://example.test', operatorToken: 'operator-secret' });
