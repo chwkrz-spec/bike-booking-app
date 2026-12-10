@@ -1,3 +1,5 @@
+import { isIP } from 'node:net';
+
 // The two adapters return accepted, temporary, rejected or unknown; an unknown
 // result must be retried with exactly the same payload and idempotency key.
 export function createEmailSimulator({ loseFirstResponse = false, outcome = 'accepted' } = {}) {
@@ -17,13 +19,30 @@ export function createEmailSimulator({ loseFirstResponse = false, outcome = 'acc
   };
 }
 
-export function createResendDelivery({ apiKey, account, recipient, fetchImpl = fetch, loseFirstResponse = false }) {
-  if (!apiKey || !account || !recipient) throw new Error('Resend requires an API key, a stable account identifier and a pilot recipient');
+export function validateEmailOrigin(value, testMode) {
+  let url;
+  try { url = new URL(value); } catch { throw new Error('Invalid PUBLIC_ORIGIN'); }
+  const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+  const publicHost = url.hostname.includes('.') && !url.hostname.endsWith('.local') && !url.hostname.endsWith('.localhost') && !isIP(url.hostname.replace(/^\[|\]$/g, ''));
+  if (url.username || url.password || url.pathname !== '/' || url.search || url.hash ||
+      !(url.protocol === 'https:' && publicHost || testMode && loopback && ['http:', 'https:'].includes(url.protocol))) {
+    throw new Error('PUBLIC_ORIGIN must be a public HTTPS origin (or loopback in test mode)');
+  }
+  return url.origin;
+}
+
+export function createResendDelivery({ apiKey, account, recipient, sender, fetchImpl = fetch, loseFirstResponse = false }) {
+  if (!apiKey || !account) throw new Error('Resend requires an API key and a stable account identifier');
+  const from = sender ?? 'onboarding@resend.dev';
+  if (!/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(from)) throw new Error('Invalid Resend sender');
+  if (from.toLowerCase().endsWith('@resend.dev')) {
+    if (from.toLowerCase() !== 'onboarding@resend.dev' || !recipient) throw new Error('Resend test sender requires a pilot recipient');
+  } else if (recipient) throw new Error('Pilot recipient is only supported with onboarding@resend.dev');
   let lose = loseFirstResponse;
   return {
-    provider: 'resend', account,
+    provider: 'resend', account, sender: from,
     async send(message) {
-      if (message.to.toLowerCase() !== recipient.toLowerCase()) return { status: 'rejected' };
+      if (recipient && message.to.toLowerCase() !== recipient.toLowerCase()) return { status: 'rejected' };
       try {
         const response = await fetchImpl('https://api.resend.com/emails', {
           method: 'POST', headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json', 'Idempotency-Key': message.key },
@@ -99,6 +118,7 @@ export function openEmailOutbox(db, { delivery, origin, now }) {
             message = JSON.parse(row.payload);
             if (row.attempted_at === null) {
               if (!origin) { db.exec('COMMIT'); continue; }
+              message.from = delivery.sender ?? message.from;
               message.text = message.text.replace(/(^|\s)(\/(?:booking|staff-checkout|checkout-resume)\/)/g, `$1${origin}$2`);
               bindPayload.run(JSON.stringify(message), row.booking_id);
             }
