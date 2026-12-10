@@ -35,3 +35,9 @@ For a call or email enquiry, the owner or assigned staff select the Shop, pickup
 The Owner Dashboard shows booking counts by status, upcoming pickups and returns, online payments collected, and refunds. Booking counts include widget and Staff-Assisted Bookings. Owners can view the whole business and filter by date and Shop.
 
 The owner has access to every Shop and controls business-wide settings and payment setup. Staff can manage bookings and stock at the Shops they are assigned to. The owner can grant selected staff permission to approve refunds at their assigned Shops.
+
+### Przegląd nieznanych wyników wysyłki
+
+Dostęp do ogólnosystemowego API operatora jest domyślnie wyłączony. Aby go włączyć, ustaw niezależny, silny sekret `EMAIL_OPERATOR_TOKEN` na serwerze i przekazuj go w nagłówku `Authorization: Bearer <sekret>` przez zaufane połączenie. Nie udostępniaj go partnerom ani osobom wynajmującym.
+
+`GET /api/operator/email-attempts` zwraca identyfikator wiadomości, dostawcę i czas pierwszej próby dla nieznanych wyników. Po sprawdzeniu dowodu przyjęcia w panelu właściwego dostawcy wywołaj `POST /api/operator/email-attempts/<identyfikator zakodowany jako część URL>/accept` z JSON-em `{"evidence":"identyfikator dowodu"}`. Bez dowodu pozostaw wynik bez zmian. Zapisany dowód jest przechowywany jako referencja przyjęcia. Przy zmianie dostawcy lub konta już rozpoczęte wiadomości pozostają przypisane do pierwotnej konfiguracji.
