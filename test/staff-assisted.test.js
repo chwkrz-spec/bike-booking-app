@@ -206,3 +206,64 @@ test('Korekta i widżet rywalizują o zapas, a przegrana korekta zachowuje stary
   }
   assert.equal((await post(app, '/api/checkouts', selection)).status, 409);
 });
+
+test('Link płatniczy trafia do osoby wynajmującej i ponowienie zachowuje treść oraz blokadę', async (t) => {
+  const { createEmailSimulator } = await import('../src/email-delivery.js');
+  const delivery = createEmailSimulator({ loseFirstResponse: true });
+  const app = await startTestApp(t, { emailDelivery: delivery, publicOrigin: 'https://example.test' });
+  const offer = (await app.request('/api/offer')).body;
+  const selection = { ...app.selection(offer), requestId: randomUUID() };
+  const first = await send(app, selection);
+  await app.flushEmail();
+  app.advance(2);
+  const retry = await send(app, selection);
+  await app.flushEmail();
+  assert.equal(delivery.accepted.length, 1);
+  assert.deepEqual(delivery.attempts[0], delivery.attempts[1]);
+  assert.equal(delivery.accepted[0].to, email);
+  assert.match(delivery.accepted[0].text, /Rower turystyczny × 1/);
+  assert.match(delivery.accepted[0].text, /20,00\sPLN/);
+  assert.match(delivery.accepted[0].text, /14:18/);
+  assert.ok(delivery.accepted[0].text.includes('https://example.test' + first.body.checkoutUrl));
+  assert.equal(retry.body.checkout.expiresAt, first.body.checkout.expiresAt);
+});
+
+test('Angielski link płatniczy po ponownym uruchomieniu zachowuje język i termin', async (t) => {
+  const { mkdtempSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { createEmailSimulator } = await import('../src/email-delivery.js');
+  const directory = mkdtempSync(join(tmpdir(), 'bike26-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const databasePath = join(directory, 'booking.sqlite');
+  const delivery = createEmailSimulator();
+  const app = await startTestApp(t, { databasePath, emailDelivery: delivery, publicOrigin: 'https://example.test' });
+  const offer = (await app.request('/api/offer')).body;
+  await post(app, shopPath(offer.shop.id, 'renter-copy'), { nameEn: 'Warsaw bike shop', termsEn: 'Please return the bikes.' }, staff);
+  const sent = await send(app, { ...app.selection(offer), language: 'en', requestId: randomUUID() });
+  assert.equal(sent.status, 201);
+  const reopened = await startTestApp(t, { databasePath, emailDelivery: delivery, publicOrigin: 'https://example.test' });
+  await reopened.flushEmail();
+  assert.equal(delivery.accepted.length, 1);
+  assert.equal(delivery.accepted[0].subject, 'Pay to confirm your bike booking');
+  assert.match(delivery.accepted[0].text, /Pay by:.*14:18/);
+  assert.match(delivery.accepted[0].text, /Total: 20,00\sPLN/);
+  assert.ok(delivery.accepted[0].text.includes('https://example.test' + sent.body.checkoutUrl));
+});
+
+test('Korekta przed dostarczeniem wysyła tylko aktualny link płatniczy', async (t) => {
+  const { createEmailSimulator } = await import('../src/email-delivery.js');
+  const delivery = createEmailSimulator();
+  const app = await startTestApp(t, { emailDelivery: delivery, publicOrigin: 'https://example.test' });
+  const offer = (await app.request('/api/offer')).body;
+  const selection = app.selection(offer);
+  const original = await send(app, { ...selection, requestId: randomUUID() });
+  const corrected = { ...selection, email, requestId: randomUUID(), returnAt: '2027-01-15T15:00:00.000Z' };
+  const path = shopPath(selection.shopId, 'payment-links/' + original.body.checkout.id + '/replace');
+  const replacement = await post(app, path, corrected, staff);
+  assert.equal(replacement.status, 201);
+  assert.deepEqual(await post(app, path, corrected, staff), replacement);
+  await app.flushEmail();
+  assert.equal(delivery.accepted.length, 1);
+  assert.ok(delivery.accepted[0].text.includes('https://example.test' + replacement.body.checkoutUrl));
+});

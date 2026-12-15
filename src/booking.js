@@ -1,3 +1,4 @@
+import { openEmailOutbox } from './email-delivery.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { bookingCalendar } from './booking-calendar.js';
@@ -69,7 +70,7 @@ function checkoutSummary(row, now, payment) {
   };
 }
 
-export function openBooking({ databasePath, now, staffPassword, demoOwners }) {
+export function openBooking({ databasePath, now, staffPassword, demoOwners, emailDelivery, publicOrigin }) {
   const db = new DatabaseSync(databasePath);
   db.exec(`
     PRAGMA busy_timeout = 5000;
@@ -148,6 +149,12 @@ export function openBooking({ databasePath, now, staffPassword, demoOwners }) {
     ) STRICT;
     CREATE INDEX IF NOT EXISTS checkout_shop_period ON checkouts(shop_id, return_at);
   `);
+  const emailOutbox = openEmailOutbox(db, { delivery: emailDelivery, origin: publicOrigin ?? '', now, eligible: (key) => {
+    if (key.startsWith('checkout-resume/')) return !isPaymentSettled(key.slice('checkout-resume/'.length));
+    if (key.startsWith('staff-payment-link/')) return checkout(key.slice('staff-payment-link/'.length)).status === 'held';
+    return true;
+  }, firstAttempt: (key, time) => key.startsWith('checkout-resume/')
+    ? resumes.armExpiry(key.slice('checkout-resume/'.length), time) : null });
   const management = openShopManagement(db, { staffPassword, demoOwners, transaction });
   const refunds = openRefunds(db);
   const amendments = openBookingAmendments(db, refunds);
@@ -166,7 +173,7 @@ export function openBooking({ databasePath, now, staffPassword, demoOwners }) {
   }
 
   function flushResumes(time = now()) {
-    resumes.flush(time, isPaymentSettled);
+    resumes.flush(time, isPaymentSettled, (message) => emailOutbox.enqueueMessage(message));
   }
 
   function scheduleResumeFlush(delayMs = holdDuration) {
@@ -661,9 +668,11 @@ export function openBooking({ databasePath, now, staffPassword, demoOwners }) {
       const refund = startedRefund ?? simulator.startFullRefund(id, time);
       refundCheckout.run(current.id);
       const english = languageOf(current) === 'en';
-      insertFailureMessage.run(id, current.email, english ? 'Booking payment refund' : 'Zwrot płatności za rezerwację',
-        english ? 'We cannot fulfil your booking. We have initiated a full refund.'
-          : 'Nie możemy zrealizować Twojej rezerwacji. Zleciliśmy pełny zwrot płatności.');
+      const subject = english ? 'Booking payment refund' : 'Zwrot płatności za rezerwację';
+      const content = english ? 'We cannot fulfil your booking. We have initiated a full refund.'
+        : 'Nie możemy zrealizować Twojej rezerwacji. Zleciliśmy pełny zwrot płatności.';
+      insertFailureMessage.run(id, current.email, subject, content);
+      emailOutbox.enqueueMessage({ key: `full-refund/${id}`, recipient: current.email, subject, content, usefulUntil: Number.MAX_SAFE_INTEGER });
       return { status: 'refund_started', refundId: refund.id };
     }
 
@@ -675,7 +684,9 @@ export function openBooking({ databasePath, now, staffPassword, demoOwners }) {
     const english = languageOf(current) === 'en';
     const content = english ? 'We confirmed booking ' + bookingId + '.\nBooking details and cancellation: '
       : 'Potwierdziliśmy rezerwację ' + bookingId + '.\nSzczegóły i anulowanie rezerwacji: ';
-    insertMessage.run(bookingId, current.email, english ? 'Booking confirmation' : 'Potwierdzenie rezerwacji', content + bookingUrl);
+    const subject = english ? 'Booking confirmation' : 'Potwierdzenie rezerwacji';
+    insertMessage.run(bookingId, current.email, subject, content + bookingUrl);
+    emailOutbox.enqueue({ bookingId, recipient: current.email, subject, content: content + bookingUrl, usefulUntil: current.return_at });
     return { status: 'confirmed', bookingId };
   }
 
@@ -827,7 +838,13 @@ export function openBooking({ databasePath, now, staffPassword, demoOwners }) {
           requestId: key, channel: 'staff', excludeCheckoutId: replacingId, language,
         });
         const { shop } = management.publicShop(shopId);
-        assisted.enqueue(actor, checkoutSummary(row, time), shop, email, language);
+        const summary = checkoutSummary(row, time);
+        assisted.enqueue(actor, summary, shop, email, language);
+        const { message } = assisted.delivery(summary);
+        emailOutbox.enqueueMessage({
+          key: `staff-payment-link/${row.id}`, recipient: message.to, subject: message.subject,
+          content: message.content, usefulUntil: row.deadline,
+        });
         if (original) replaceCheckout.run(replacingId);
         return assisted.delivery(describeCheckout(row, time));
       });
@@ -996,6 +1013,9 @@ export function openBooking({ databasePath, now, staffPassword, demoOwners }) {
       }
       return transaction(() => reconcilePayment(id, now()));
     },
+    flushEmail: () => { transaction(() => flushResumes(now())); return emailOutbox.flush(); },
+    reviewEmailAttempts: () => emailOutbox.review(),
+    acceptEmailAttempt: (id, evidence) => emailOutbox.accept(id, evidence),
     confirmation(id) {
       const message = selectMessage.get(id);
       if (!message) throw new OperationError(404, 'Brak potwierdzenia rezerwacji.');
@@ -1124,10 +1144,10 @@ export function openBooking({ databasePath, now, staffPassword, demoOwners }) {
           substitutionRevision: row.revision ?? 0,
         }));
     },
-    close() {
+    async close() {
       for (const timer of timers) clearTimeout(timer);
       timers.clear();
-      db.close();
+      try { await emailOutbox.wait(); } finally { db.close(); }
     },
   };
 }

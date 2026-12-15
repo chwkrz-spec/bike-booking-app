@@ -1,4 +1,5 @@
-import { randomBytes } from 'node:crypto';
+import { createResendDelivery, validateEmailOrigin } from './email-delivery.js';
+import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { pathToFileURL } from 'node:url';
@@ -74,8 +75,11 @@ export function createApp({
   staffPassword,
   demoOwners = [],
   allowSimulatedRefunds = false,
+  emailDelivery,
+  publicOrigin,
+  operatorToken,
 } = {}) {
-  const booking = openBooking({ databasePath, now, staffPassword, demoOwners });
+  const booking = openBooking({ databasePath, now, staffPassword, demoOwners, emailDelivery, publicOrigin });
   const { management, widgets } = booking;
 
   const server = createServer(async (request, response) => {
@@ -84,6 +88,23 @@ export function createApp({
       const path = url.pathname;
       const method = request.method;
       const checkout = path.match(/^\/api\/checkouts\/([\w-]+)$/);
+
+      if (path.startsWith('/api/operator/')) {
+        const supplied = Buffer.from(request.headers.authorization ?? '');
+        const expected = Buffer.from(`Bearer ${operatorToken ?? ''}`);
+        if (!operatorToken || supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) {
+          return json(response, 401, { error: 'Wymagane logowanie operatora.' });
+        }
+        if (path === '/api/operator/email-attempts' && method === 'GET') return json(response, 200, booking.reviewEmailAttempts());
+        const emailAttempt = path.match(/^\/api\/operator\/email-attempts\/([^/]+)\/accept$/);
+        if (emailAttempt && method === 'POST') {
+          const input = await staffBody(request);
+          if (typeof input.evidence !== 'string' || !input.evidence.trim() || input.evidence.length > 1000) throw new OperationError(400, 'Podaj dowód przyjęcia przez dostawcę.');
+          if (!booking.acceptEmailAttempt(decodeURIComponent(emailAttempt[1]), input.evidence.trim())) throw new OperationError(404, 'Nie znaleziono nieznanej próby.');
+          return json(response, 200, { accepted: true });
+        }
+        return json(response, 404, { error: 'Nie znaleziono strony.' });
+      }
 
       if (path === '/staff' || path === '/staff/owner-dashboard' || path.startsWith('/api/staff/')) {
         const actor = management.authenticate(request.headers.authorization);
@@ -318,14 +339,22 @@ export function createApp({
     }
   });
 
-  server.on('close', () => booking.close());
+  server.flushEmail = async () => booking.flushEmail();
+  const emailTimer = emailDelivery && setInterval(() => { void server.flushEmail().catch(error => console.error('Email delivery flush failed:', error)); }, 1000);
+  emailTimer?.unref();
+  server.on('close', () => { clearInterval(emailTimer); void booking.close().catch(error => console.error('Email shutdown failed:', error)); });
   return server;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const port = Number(process.env.PORT ?? 3000);
   const staffPassword = process.env.DEMO_STAFF_PASSWORD ?? randomBytes(12).toString('hex');
-  const server = createApp({ databasePath: process.env.BOOKING_DATABASE ?? 'booking.sqlite', staffPassword });
+  const emailDelivery = process.env.RESEND_API_KEY ? createResendDelivery({
+    apiKey: process.env.RESEND_API_KEY, account: process.env.RESEND_ACCOUNT, recipient: process.env.EMAIL_PILOT_RECIPIENT, sender: process.env.RESEND_SENDER,
+    loseFirstResponse: process.env.EMAIL_SIMULATE_LOST_RESPONSE === '1',
+  }) : undefined;
+  const publicOrigin = emailDelivery ? validateEmailOrigin(process.env.PUBLIC_ORIGIN, emailDelivery.sender.toLowerCase() === 'onboarding@resend.dev') : process.env.PUBLIC_ORIGIN;
+  const server = createApp({ databasePath: process.env.BOOKING_DATABASE ?? 'booking.sqlite', staffPassword, emailDelivery, publicOrigin, operatorToken: process.env.EMAIL_OPERATOR_TOKEN });
   server.listen(port, '127.0.0.1', () => {
     const origin = 'http://127.0.0.1:' + server.address().port;
     console.log('Widżet pokazowy: ' + origin);

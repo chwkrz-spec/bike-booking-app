@@ -20,7 +20,9 @@ export async function startTestApp(t, { date = '2027-01-15T13:03:00.000Z', ...op
   const origin = `http://127.0.0.1:${server.address().port}`;
 
   return {
+    server,
     origin,
+    flushEmail: () => server.flushEmail(),
     advance(minutes) { now += minutes * 60_000; },
     selection(offer) {
       return { shopId: offer.shop.id, categoryId: offer.category.id, slotId: offer.slots[0].id };
