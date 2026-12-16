@@ -56,3 +56,10 @@ Przez istniejące funkcje aplikacji sprawdzimy też pełny zwrot i zmianę rezer
 Zmiana `PAYMENT_PROVIDER` na `simulator` przy zachowaniu pozostałych ustawień i tej samej bazy dotyczy nowych prób. Zachowaj nasłuch i konfigurację Stripe do rozliczenia wcześniejszych płatności. Przy nieznanym wyniku zwrotu przez 23 godziny aplikacja wstrzymuje automatyczne ponowienie zlecenia. Przed dalszym działaniem sprawdź identyfikator żądania w metadanych zwrotu w panelu Stripe.
 
 Testy `npm test` oraz `npm run test:browser` nie wymagają sekretów. Odpowiedzi Stripe w testach są lokalne. Wynik próby z kontem testowym zapisz oddzielnie w [zgłoszeniu #31](https://github.com/chwkrz-spec/bike-booking-app/issues/31) bez sekretów ani prywatnych linków.
+
+## Wynik sprawdzenia środowiska testowego, 16 grudnia 2026
+
+- Stripe API przyjęło testowy klucz platformy i zwróciło `livemode=false`. Uprawnienie `blik_payments` platformy i obu polskich kont połączonych jest nieaktywne lub nieprzyznane. Po przygotowaniu konta kartę można sprawdzić z `STRIPE_BLIK=0`.
+- Oba polskie konta testowe mają nieaktywne `card_payments` i status `requirements.past_due`. Stripe wymaga typu działalności, adresu witryny oraz testowych danych przedstawiciela: imienia i nazwiska, daty urodzenia, narodowości, adresu, e-maila i telefonu. Dla jednego konta wymaga też opisu produktu. Właściciel może dokończyć konfigurację wybranego konta w panelu testowym.
+- Stripe CLI 1.56.4 dla macOS ARM uruchomił testowy nasłuch kont połączonych i wydał osobny sekret podpisu. W konfiguracji lokalnej brakowało prawidłowych ustawień `STRIPE_CONNECTED_ACCOUNT` i `STRIPE_WEBHOOK_SECRET`. Dostarczenie podpisanego zdarzenia do aplikacji pozostaje do sprawdzenia po konfiguracji konta.
+- Lokalny widżet odpowiedział HTTP 200 na [porcie 3036](http://127.0.0.1:3036/) z osobną bazą SQLite w trybie symulatora. Płatność, zwrot i obciążenie za obsługę płatności pozostają do sprawdzenia w Stripe.
