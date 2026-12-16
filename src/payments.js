@@ -4,6 +4,10 @@ import { openStripe } from './stripe.js';
 
 const lateRefundKey = 'unfulfilled-checkout';
 
+export function paymentUrl(payment) {
+  return (payment.provider === 'stripe' ? '/stripe/pay/' : '/payment-simulator/') + payment.id;
+}
+
 export function openPayments(db, refunds, stripe, now, transaction, reconcile, coverFailed) {
   const columns = db.prepare('PRAGMA table_info(payments)').all();
   const fields = {
@@ -59,12 +63,17 @@ export function openPayments(db, refunds, stripe, now, transaction, reconcile, c
     },
     get,
     pay: simulator.pay,
+    processing(payment) {
+      return payment.provider === 'stripe'
+        ? Boolean(payment.session_id && !payment.session_closed)
+        : paid(get(payment.id));
+    },
     verify(id) {
       return paid(get(id));
     },
-    refund(id) {
+    refund(id, provider) {
       const refund = refunds.getByKey(id, lateRefundKey);
-      return refund && { id: refund.id, amount: refund.amount, status: refund.status };
+      return refund && { id: refund.id, amount: refund.amount, ...(provider !== 'simulator' && { status: refund.status }) };
     },
     startFullRefund(id, time) {
       const payment = get(id);

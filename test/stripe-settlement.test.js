@@ -1,9 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { date, post, staff, stripeFixture } from './support-stripe.js';
+import { date, post, staff, staffBookings, refundHistory, stripeFixture } from './support-stripe.js';
 
 async function verifySettlement({ app, id, calls }, booking, amount, partnerDebit, platformDebit) {
-  const history = async () => (await app.request('/api/staff/bookings/' + booking.id + '/refunds', { headers: staff })).body;
+  const history = () => refundHistory(app, booking);
   const finances = async () => (await app.request('/api/staff/owner-dashboard?shopId=warszawa-demo', { headers: staff })).body.finances;
   assert.equal(calls[0].body.get('payment_intent_data[application_fee_amount]'), '500');
   assert.equal((await history())[0].status, 'pending');
@@ -21,7 +21,7 @@ test('Anulowanie przez obsługę zwraca całe 100 PLN mimo późnego terminu', a
   const trial = await stripeFixture(t);
   const { app, notify } = trial;
   assert.equal((await notify()).status, 200);
-  const { body: [booking] } = await app.request('/api/staff/bookings', { headers: staff });
+  const [booking] = await staffBookings(app);
   assert.equal((await post(app, '/api/staff/bookings/' + booking.id + '/cancel', {}, staff)).status, 200);
   await verifySettlement(trial, booking, 10000, 9500, 500);
 });
@@ -34,7 +34,7 @@ test('Usunięcie jednego z dwóch kasków przy odbiorze zwraca 10 PLN z wpłaty 
 
 async function removeHelmet({ app, notify, advance }) {
   assert.equal((await notify()).status, 200);
-  const { body: [booking] } = await app.request('/api/staff/bookings', { headers: staff });
+  const [booking] = await staffBookings(app);
   advance((Date.parse(booking.pickupAt) - Date.parse(date)) / 60000);
   const amendment = '/api/staff/shops/warszawa-demo/bookings/' + booking.id + '/amendment';
   const removedItems = [{ itemId: 'kask', quantity: 1 }];
@@ -58,7 +58,7 @@ test('Dodatkowy zwrot po zmianie rezerwacji nie ukrywa oczekującego ani nieudan
   for (let i = 0; i < 4; i++) await app.server.flushPayments();
   for (const status of ['pending', 'failed']) {
     assert.equal((await app.request(manage)).body.refundStatus, status);
-    assert.equal((await app.request('/api/staff/bookings', { headers: staff })).body[0].refundStatus, status);
+    assert.equal((await staffBookings(app))[0].refundStatus, status);
     await app.server.flushPayments();
   }
 });

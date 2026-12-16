@@ -13,7 +13,7 @@ import { openRefunds } from './refunds.js';
 import { category } from './catalog.js';
 import { openOwnerDashboard } from './owner-dashboard.js';
 import { OperationError } from './operation-error.js';
-import { openPayments } from './payments.js';
+import { openPayments, paymentUrl } from './payments.js';
 import { openShopManagement } from './shop-management.js';
 import { openCheckoutResumes } from './checkout-resume.js';
 import { openWidgets } from './widgets.js';
@@ -66,7 +66,7 @@ function checkoutSummary(row, now, payment) {
     serverTime: new Date(now).toISOString(),
     total: row.total,
     currency: 'PLN',
-    ...(payment && row.status !== 'replaced' && { paymentUrl: (payment.provider === 'stripe' ? '/stripe/pay/' : '/payment-simulator/') + payment.id }),
+    ...(payment && row.status !== 'replaced' && { paymentUrl: paymentUrl(payment) }),
   };
 }
 
@@ -396,8 +396,7 @@ export function openBooking({ databasePath, now, staffPassword, demoOwners, emai
     const { language } = summary;
     const draft = JSON.parse(session.draft);
     const view = { checkout: summary, draft, shop: renterShop(shop, language) };
-    if (['payment', 'expired'].includes(summary.status) && payment &&
-        (payments.verify(payment.id) || (payment.session_id && !payment.session_closed))) {
+    if (['payment', 'expired'].includes(summary.status) && payment && payments.processing(payment)) {
       return { ...view, checkout: { ...summary, status: 'processing' } };
     }
     if (summary.status !== 'expired') return view;
@@ -987,7 +986,7 @@ export function openBooking({ databasePath, now, staffPassword, demoOwners, emai
         const current = checkout(payment.checkout_id);
         const time = now();
         flushResumes(time);
-        const refund = payments.refund(id);
+        const refund = payments.refund(id, provider);
         return {
           status: describeCheckout(current, time).status,
           total: current.total,
@@ -996,7 +995,7 @@ export function openBooking({ databasePath, now, staffPassword, demoOwners, emai
           expiresAt: new Date(current.deadline).toISOString(),
           serverTime: new Date(time).toISOString(),
           ...(assisted.get(current.id) && { checkoutUrl: assisted.checkoutUrl(current.id) }),
-          ...(refund && { refund: provider === 'simulator' ? { id: refund.id, amount: refund.amount } : refund }),
+          ...(refund && { refund }),
         };
       });
     },

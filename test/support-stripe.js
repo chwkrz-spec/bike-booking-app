@@ -8,6 +8,14 @@ export const secret = 'whsec_fixture';
 export const date = '2027-01-15T13:03:00.000Z';
 export const post = (app, path, body, headers) => app.request(path, { method: 'POST', body, headers });
 
+export async function staffBookings(app) {
+  return (await app.request('/api/staff/bookings', { headers: staff })).body;
+}
+
+export async function refundHistory(app, booking) {
+  return (await app.request('/api/staff/bookings/' + booking.id + '/refunds', { headers: staff })).body;
+}
+
 export async function stripeHarness(t, { assisted = false, databasePath } = {}) {
   let elapsed = 0;
   const calls = [];

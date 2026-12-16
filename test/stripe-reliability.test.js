@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { date, post, staff, stripeFixture } from './support-stripe.js';
+import { date, post, staff, staffBookings, stripeFixture } from './support-stripe.js';
 
 for (const assisted of [false, true]) {
   const channel = assisted ? 'Link obsługi' : 'Widżet';
@@ -12,7 +12,7 @@ for (const assisted of [false, true]) {
     assert.equal((await app.request(path)).body.status, 'confirmed');
     assert.equal((await notify()).status, 200);
     assert.equal((await notify({ payment_status: 'unpaid' })).status, 200);
-    assert.equal((await app.request('/api/staff/bookings', { headers: staff })).body.length, 1);
+    assert.equal((await staffBookings(app)).length, 1);
   });
 
   test(channel + ' zwraca wpłatę odczytaną dokładnie w chwili odbioru', async t => {
@@ -56,7 +56,7 @@ async function checkFullRefund({ app, path, calls, notify }) {
     await app.server.flushPayments();
   }
   assert.equal((await app.request(path + '/payment-failure')).body.to, 'renter@example.test');
-  assert.deepEqual((await app.request('/api/staff/bookings', { headers: staff })).body, []);
+  assert.deepEqual((await staffBookings(app)), []);
   const refunds = calls.filter(call => call.url.endsWith('/refunds'));
   assert.deepEqual(refunds.map(call => call.body.get('amount')), ['10000']);
 }
@@ -81,7 +81,7 @@ test('Link do dokończenia rezerwacji czeka na wynik Stripe mimo wolnych roweró
   await app.server.flushPayments();
   assert.equal(await state(), 'confirmed');
   await notify({}, undefined, undefined, { type: 'checkout.session.async_payment_succeeded' });
-  assert.equal((await app.request('/api/staff/bookings', { headers: staff })).body.length, 1);
+  assert.equal((await staffBookings(app)).length, 1);
 });
 
 test('Ostateczna odmowa Stripe pozwala ponowić wybór, a późna wpłata za poprzedni wybór wraca do osoby wynajmującej', async t => {
