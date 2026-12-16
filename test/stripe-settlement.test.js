@@ -28,7 +28,11 @@ test('Anulowanie przez obsługę zwraca całe 100 PLN mimo późnego terminu', a
 
 test('Usunięcie jednego z dwóch kasków przy odbiorze zwraca 10 PLN z wpłaty 100 PLN', async t => {
   const trial = await stripeFixture(t, false, undefined, { hourlyRate: 8000, accessoryRate: 1000 });
-  const { app, notify, advance } = trial;
+  const booking = await removeHelmet(trial);
+  await verifySettlement(trial, booking, 1000, 950, 50);
+});
+
+async function removeHelmet({ app, notify, advance }) {
   assert.equal((await notify()).status, 200);
   const { body: [booking] } = await app.request('/api/staff/bookings', { headers: staff });
   advance((Date.parse(booking.pickupAt) - Date.parse(date)) / 60000);
@@ -40,5 +44,21 @@ test('Usunięcie jednego z dwóch kasków przy odbiorze zwraca 10 PLN z wpłaty 
     revision, expectedRefund: 1000, renterAgreed: true,
   }, staff);
   assert.equal(amended.status, 200);
-  await verifySettlement(trial, booking, 1000, 950, 50);
+  return booking;
+}
+
+test('Dodatkowy zwrot po zmianie rezerwacji nie ukrywa oczekującego ani nieudanego zwrotu za anulowanie', async t => {
+  const trial = await stripeFixture(t, false, undefined, { hourlyRate: 8000, accessoryRate: 1000 });
+  const { app, path, refundStatuses } = trial;
+  const booking = await removeHelmet(trial);
+  const message = (await app.request(path + '/confirmation')).body;
+  const manage = '/api' + message.bookingUrl.replace('/booking/', '/bookings/');
+  await post(app, '/api/staff/bookings/' + booking.id + '/cancel', {}, staff);
+  refundStatuses.push('failed', 'pending', 'pending', 'pending', 'succeeded', 'failed');
+  for (let i = 0; i < 4; i++) await app.server.flushPayments();
+  for (const status of ['pending', 'failed']) {
+    assert.equal((await app.request(manage)).body.refundStatus, status);
+    assert.equal((await app.request('/api/staff/bookings', { headers: staff })).body[0].refundStatus, status);
+    await app.server.flushPayments();
+  }
 });

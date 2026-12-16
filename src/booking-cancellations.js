@@ -50,6 +50,12 @@ export function openBookingCancellations(db, {
     return refunds.history(paymentId).filter((refund) => refund.reason === source + '-cancellation');
   }
 
+  function refundStatus(entries) {
+    if (entries.some(r => r.status === 'pending')) return 'pending';
+    if (entries.some(r => r.status === 'failed')) return 'failed';
+    if (entries.length) return 'completed';
+  }
+
   function refundedAmount(entries) {
     return entries.filter(r => r.status !== 'failed').reduce((total, refund) => total + refund.amount, 0);
   }
@@ -78,7 +84,7 @@ export function openBookingCancellations(db, {
         cancelledAt: new Date(cancellation.cancelled_at).toISOString(),
         cancellationSource: cancellation.source,
         cancellationRefund: refundedAmount(entries),
-        ...(entries.length && { refundStatus: entries.at(-1).status }),
+        ...(entries.length && { refundStatus: refundStatus(entries) }),
       }),
     };
   }
@@ -118,7 +124,7 @@ export function openBookingCancellations(db, {
       const { paymentId } = refund;
       const cancellation = partnerCancelled.get(paymentId);
       if (!cancellation) return;
-      const amount = refunds.remaining(paymentId, cancellation.total);
+      const amount = Math.min(refund.amount, refunds.remaining(paymentId, cancellation.total));
       if (amount === 0) return;
       refunds.start(payments.get(paymentId), {
         key: 'partner-cancellation-after-failure:' + refund.id, reason: 'partner-cancellation', amount, time,
@@ -158,7 +164,7 @@ export function openBookingCancellations(db, {
         canCancel,
         ...(canCancel && { partnerCancellationRefund: refunds.remaining(booking.payment_id, booking.total) }),
         canMarkNoShow: canMarkNoShow(booking, time),
-        ...(cancellation && { cancellationRefund: refundedAmount(entries), refundStatus: entries.at(-1)?.status }),
+        ...(cancellation && { cancellationRefund: refundedAmount(entries), refundStatus: refundStatus(entries) }),
       };
     },
     staffRefunds(actor, id) {
