@@ -20,8 +20,13 @@ export function openPayments(db, refunds, stripe, now, transaction, reconcile, c
   });
   const insert = db.prepare(`INSERT INTO payments(id,checkout_id,status,provider,account,blik)
     VALUES (?,?,'pending',?,?,?)`);
+  const intentOwner = db.prepare('SELECT id FROM payments WHERE intent=?');
   function accept(id, intent) {
     transaction(() => {
+      const owner = intentOwner.get(intent);
+      if (owner && owner.id !== id) {
+        throw new OperationError(400, 'Nieprawidłowe powiadomienie Stripe.');
+      }
       db.prepare('UPDATE payments SET paid_at=?,intent=? WHERE id=? AND intent IS NULL').run(now(), intent, id);
       reconcile(id, now());
     });

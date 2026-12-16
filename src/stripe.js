@@ -130,4 +130,3 @@ export function openStripe(db, settings, now, accept, resolve) {
   }
   return { start, notify, flush };
 }
-

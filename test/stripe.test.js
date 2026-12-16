@@ -1,70 +1,12 @@
+import { spawnSync } from 'node:child_process';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { test } from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
 import assert from 'node:assert/strict';
-import { createHmac, randomUUID } from 'node:crypto';
-import { staffAuthorization, startTestApp } from './support.js';
-
-const staff = { Authorization: staffAuthorization };
-const account = 'acct_test';
-const secret = 'whsec_fixture';
-const date = '2027-01-15T13:03:00.000Z';
-const post = (app, path, body, headers) => app.request(path, { method: 'POST', body, headers });
-
-async function fixture(t, assisted = false, databasePath) {
-  const calls = [];
-  let session, refund;
-  const stripe = {
-    active: true, account, key: 'sk_test_fixture', secret, blik: !assisted, origin: 'http://127.0.0.1:3000',
-    async transport(url, { headers, body }) {
-      assert.equal(headers['Stripe-Account'], account);
-      calls.push({ url, headers, body });
-      if (url.endsWith('sessions')) {
-        session = { id: 'cs_test_fixture', url: 'https://checkout.stripe.com/c/pay/test',
-          livemode: false, status: 'open', currency: 'pln', client_reference_id: body.get('client_reference_id'),
-          amount_total: Number(body.get('line_items[0][price_data][unit_amount]')) };
-        return Response.json(session);
-      }
-      if (url.endsWith('refunds')) {
-        refund = { id: 're_test', payment_intent: 'pi_demo', amount: Number(body.get('amount')),
-          metadata: { request_id: body.get('metadata[request_id]') }, currency: 'pln', status: 'pending' };
-        return Response.json(refund);
-      }
-      if (url.endsWith('re_test')) return Response.json({ ...refund, status: 'succeeded' });
-      return Response.json(session);
-    },
-  };
-  const app = await startTestApp(t, { stripe, date, allowSimulatedRefunds: true, ...(databasePath && { databasePath }) });
-  const shop = '/api/staff/shops/warszawa-demo';
-  await post(app, shop + '/catalog', { id: 'rower-turystyczny', kind: 'bike', name: 'Rower turystyczny',
-    hourlyRate: 10000, dayRate: null, fullDayRate: null }, staff);
-  await post(app, '/api/staff/cancellation-policy', {
-    freeCancellationMinutes: 1440, lateRefundPercent: 40, noShowGraceMinutes: 45,
-  }, staff);
-  const selection = app.selection((await app.request('/api/offer')).body);
-  const email = 'renter@example.test';
-  const hold = assisted ? (await post(app, shop + '/payment-links', { ...selection, email, requestId: randomUUID() }, staff)).body.checkout
-    : (await post(app, '/api/checkouts', selection)).body;
-  const path = '/api/checkouts/' + hold.id;
-  if (assisted) app.advance(8);
-  const details = assisted ? { termsVersion: hold.termsVersion } : { email, phone: '+48 500 123 456' };
-  const payment = await post(app, path + '/payment', { ...details, acceptedTerms: true, riderHeights: [176] });
-  assert.equal(payment.status, 200, JSON.stringify(payment.body));
-  const open = () => fetch(app.origin + payment.body.paymentUrl, { redirect: 'manual' });
-  assert.equal((await open()).headers.get('location'), 'https://checkout.stripe.com/c/pay/test');
-  await open();
-  assert.equal(calls.length, 1);
-  function notify(change = {}, owner = account, signature) {
-    const body = { account: owner, type: 'checkout.session.completed', livemode: false,
-      data: { object: { ...session, payment_status: 'paid', payment_intent: 'pi_demo', ...change } } };
-    const ts = Date.parse(date) / 1000;
-    const hmac = createHmac('sha256', secret).update(ts + '.' + JSON.stringify(body)).digest('hex');
-    return post(app, '/api/stripe/webhook', body, { 'stripe-signature': signature ?? 't=' + ts + ',v1=' + hmac });
-  }
-  return { app, path, notify, calls, stripe, id: session.client_reference_id };
-}
+import { startTestApp } from './support.js';
+import { account, date, post, secret, staff, stripeFixture as fixture } from './support-stripe.js';
 
 test('Stripe weryfikuje wpłatę 100 PLN i rozlicza zwrot 40 PLN raz', async t => {
   const { app, path, calls, notify, id } = await fixture(t);
@@ -190,4 +132,74 @@ test('Płatność zapisana w starszej bazie symulatora nadal obsługuje potwierd
   assert.equal(cancellation.status, 200);
   assert.equal(cancellation.body.refundStatus, 'completed');
   assert.equal(stripeCalls, 0);
+});
+
+test('Brak konfiguracji Stripe i klucz trybu rzeczywistego zatrzymują start aplikacji', () => {
+  for (const stripeEnv of [
+    {},
+    { STRIPE_SECRET_KEY: 'sk_live_fixture', STRIPE_CONNECTED_ACCOUNT: account, STRIPE_WEBHOOK_SECRET: secret },
+  ]) {
+    const result = spawnSync(process.execPath, ['src/server.js'], {
+      env: { PAYMENT_PROVIDER: 'stripe', BOOKING_DATABASE: ':memory:', ...stripeEnv },
+      encoding: 'utf8',
+      timeout: 5000,
+    });
+    assert.equal(result.status, 1, result.error?.message);
+    assert.match(result.stderr, /Wymagane są testowy klucz Stripe/);
+  }
+});
+
+test('Brak konfiguracji zapisanej płatności Stripe daje błąd bez zmiany jej terminu', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'stripe-unconfigured-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const databasePath = join(directory, 'test.sqlite');
+  const { app, id, stripe } = await fixture(t, false, databasePath);
+  const status = '/stripe/status/' + id;
+  const before = (await app.request(status)).body;
+  await new Promise(resolve => app.server.close(resolve));
+
+  const missing = await startTestApp(t, { date, databasePath });
+  assert.equal((await missing.request('/stripe/pay/' + id)).status, 503);
+  assert.deepEqual((await missing.request(status)).body, before);
+  await new Promise(resolve => missing.server.close(resolve));
+
+  const restored = await startTestApp(t, { date, databasePath, stripe });
+  const retry = await fetch(restored.origin + '/stripe/pay/' + id, { redirect: 'manual' });
+  assert.equal(retry.headers.get('location'), 'https://checkout.stripe.com/c/pay/test');
+  assert.deepEqual((await restored.request(status)).body, before);
+});
+
+test('Stripe odrzuca tryb rzeczywisty i nie cofa potwierdzenia po zdarzeniu nieopłaconym', async t => {
+  const { app, id, notify } = await fixture(t);
+  const status = '/stripe/status/' + id;
+  assert.equal((await notify({}, account, undefined, { livemode: true })).status, 400);
+  assert.equal((await notify({ livemode: true })).status, 400);
+  assert.equal((await notify({ id: 'cs_live_fixture' })).status, 400);
+  assert.equal((await notify({ payment_status: 'unpaid' })).status, 200);
+  assert.equal((await app.request(status)).body.status, 'payment');
+
+  assert.equal((await notify({}, account, undefined, { type: 'checkout.session.async_payment_succeeded' })).status, 200);
+  assert.equal((await notify({ payment_status: 'unpaid' })).status, 200);
+  assert.equal((await app.request(status)).body.status, 'confirmed');
+  assert.equal((await app.request('/api/staff/bookings', { headers: staff })).body.length, 1);
+});
+
+test('Stripe odrzuca tę samą transakcję przypisaną do drugiej sesji płatności', async t => {
+  const { app, notify } = await fixture(t);
+  assert.equal((await notify()).status, 200);
+  const offer = (await app.request('/api/offer')).body;
+  const selection = app.selection(offer);
+  selection.slotId = offer.slots.find(slot => slot.availableItems[selection.categoryId]).id;
+  const hold = await post(app, '/api/checkouts', selection);
+  assert.equal(hold.status, 201);
+  const payment = await post(app, '/api/checkouts/' + hold.body.id + '/payment', {
+    email: 'second@example.test', phone: '+48 500 123 456', acceptedTerms: true, riderHeights: [176],
+  });
+  assert.equal(payment.status, 200);
+  const open = await fetch(app.origin + payment.body.paymentUrl, { redirect: 'manual' });
+  assert.equal(open.status, 303);
+  assert.equal((await notify()).status, 400);
+  const id = payment.body.paymentUrl.split('/').at(-1);
+  assert.equal((await app.request('/stripe/status/' + id)).body.status, 'payment');
+  assert.equal((await notify({ payment_intent: 'pi_second' })).status, 200);
 });
