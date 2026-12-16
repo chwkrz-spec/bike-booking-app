@@ -80,3 +80,41 @@ export function showError(error) {
   get('error').textContent = error.message;
   get('error').hidden = false;
 }
+
+export function bindStaffAuth({ onLogin, onLogout, onError = showError }) {
+  const loginForm = get('login-form');
+  const loginError = get('login-error');
+  const logoutButton = get('logout-button');
+
+  loginForm.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const button = loginForm.querySelector('button[type="submit"]');
+    button.disabled = true;
+    loginError.hidden = true;
+    try {
+      const session = await request('/api/staff/login', {
+        partnerId: loginForm.elements.partnerId.value.trim(),
+        username: loginForm.elements.username.value.trim(),
+        password: loginForm.elements.password.value,
+      });
+      await onLogin(session);
+    } catch (error) {
+      loginError.textContent = error.message;
+      loginError.hidden = false;
+    } finally {
+      button.disabled = false;
+    }
+  });
+
+  logoutButton.addEventListener('click', async () => {
+    logoutButton.disabled = true;
+    try {
+      await request('/api/staff/logout', {});
+      onLogout();
+    } catch (error) {
+      onError(error);
+    } finally {
+      logoutButton.disabled = false;
+    }
+  });
+}

@@ -4,6 +4,8 @@ import { OperationError } from './operation-error.js';
 
 const demoPartnerId = 'demo';
 const identifier = /^[a-z0-9-]{3,50}$/;
+const sessionTtlMs = 12 * 60 * 60 * 1000;
+const dummySalt = '0'.repeat(32);
 const openingDay = [['10:00', '18:00']];
 const defaultSettings = {
   weeklyHours: Object.fromEntries(['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'].map((day) => [day, openingDay])),
@@ -87,7 +89,20 @@ function requireOwner(actor) {
   if (actor.role !== 'owner') throw forbidden();
 }
 
-export function openShopManagement(db, { staffPassword, demoOwners = [], transaction }) {
+function hashPassword(password) {
+  const salt = randomBytes(16).toString('hex');
+  const passwordHash = scryptSync(password, salt, 32).toString('hex');
+  return { salt, passwordHash };
+}
+
+function verifyPassword(password, row) {
+  if (!row || row.disabled) return false;
+  const actual = scryptSync(password, row.salt, 32);
+  const expected = Buffer.from(row.password_hash, 'hex');
+  return actual.length === expected.length && timingSafeEqual(actual, expected);
+}
+
+export function openShopManagement(db, { staffPassword, demoOwners = [], transaction, now = Date.now }) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS partners (
       id TEXT PRIMARY KEY,
@@ -116,51 +131,80 @@ export function openShopManagement(db, { staffPassword, demoOwners = [], transac
       quantity INTEGER NOT NULL CHECK (quantity >= 0),
       PRIMARY KEY (shop_id, item_id)
     ) STRICT;
-    CREATE TABLE IF NOT EXISTS staff_members (
-      username TEXT PRIMARY KEY,
+    CREATE TABLE IF NOT EXISTS partner_owners (
       partner_id TEXT NOT NULL REFERENCES partners(id),
+      username TEXT NOT NULL,
       salt TEXT NOT NULL,
-      password_hash TEXT NOT NULL
+      password_hash TEXT NOT NULL,
+      disabled INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (partner_id, username)
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS staff_members (
+      partner_id TEXT NOT NULL REFERENCES partners(id),
+      username TEXT NOT NULL,
+      salt TEXT NOT NULL,
+      password_hash TEXT NOT NULL,
+      disabled INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (partner_id, username)
     ) STRICT;
     CREATE TABLE IF NOT EXISTS shop_assignments (
-      username TEXT NOT NULL REFERENCES staff_members(username),
+      partner_id TEXT NOT NULL,
+      username TEXT NOT NULL,
       shop_id TEXT NOT NULL REFERENCES shops(id),
       can_refund INTEGER NOT NULL,
-      PRIMARY KEY (username, shop_id)
+      PRIMARY KEY (partner_id, username, shop_id),
+      FOREIGN KEY (partner_id, username) REFERENCES staff_members(partner_id, username)
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS staff_sessions (
+      token_hash TEXT PRIMARY KEY,
+      partner_id TEXT NOT NULL REFERENCES partners(id),
+      username TEXT NOT NULL,
+      role TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      expires_at INTEGER NOT NULL
     ) STRICT;
   `);
   const seedPartner = db.prepare('INSERT OR IGNORE INTO partners VALUES (?, ?)');
   const seedShop = db.prepare('INSERT OR IGNORE INTO shops VALUES (?, ?, ?, ?, ?)');
-  const owners = new Map();
+  const selectOwner = db.prepare('SELECT * FROM partner_owners WHERE partner_id = ? AND username = ?');
+  const insertOwner = db.prepare('INSERT OR IGNORE INTO partner_owners VALUES (?, ?, ?, ?, ?)');
   seedPartner.run(demoPartnerId, JSON.stringify(shop.seller));
   seedShop.run(shop.id, demoPartnerId, shop.name, shop.terms, JSON.stringify(defaultSettings));
-  for (const { username, password, partnerId } of [
+  for (const { username, password, partnerId, disabled = false } of [
     ...demoOwners,
     ...(staffPassword ? [{ username: 'obsluga', password: staffPassword, partnerId: demoPartnerId }] : []),
   ]) {
     seedPartner.run(partnerId, JSON.stringify(shop.seller));
-    owners.set(username, { passwordHash: createHash('sha256').update(password).digest(), partnerId });
+    if (!selectOwner.get(partnerId, username)) {
+      const { salt, passwordHash } = hashPassword(password);
+      insertOwner.run(partnerId, username, salt, passwordHash, Number(Boolean(disabled)));
+    }
   }
 
   const selectShop = db.prepare(`
     SELECT s.*, p.seller FROM shops s JOIN partners p ON p.id = s.partner_id WHERE s.id = ?
   `);
-  const selectAssignment = db.prepare('SELECT * FROM shop_assignments WHERE username = ? AND shop_id = ?');
+  const selectAssignment = db.prepare('SELECT * FROM shop_assignments WHERE partner_id = ? AND username = ? AND shop_id = ?');
   const selectShopIds = db.prepare('SELECT id FROM shops WHERE partner_id = ? ORDER BY name, id');
   const selectPartnerShops = db.prepare('SELECT id, name FROM shops WHERE partner_id = ? ORDER BY name, id');
   const selectStaffShopIds = db.prepare(`
     SELECT s.id FROM shops s JOIN shop_assignments a ON a.shop_id = s.id
-    WHERE s.partner_id = ? AND a.username = ? ORDER BY s.name, s.id
+    WHERE s.partner_id = ? AND a.partner_id = ? AND a.username = ? ORDER BY s.name, s.id
   `);
-  const selectMember = db.prepare('SELECT * FROM staff_members WHERE username = ?');
-  const selectMembers = db.prepare('SELECT username FROM staff_members WHERE partner_id = ? ORDER BY username');
-  const selectMemberAssignments = db.prepare('SELECT shop_id AS shopId, can_refund AS canRefund FROM shop_assignments WHERE username = ?');
-  const insertMember = db.prepare('INSERT OR IGNORE INTO staff_members VALUES (?, ?, ?, ?)');
+  const selectMember = db.prepare('SELECT * FROM staff_members WHERE partner_id = ? AND username = ?');
+  const selectOwnersByUsername = db.prepare('SELECT * FROM partner_owners WHERE username = ? AND disabled = 0');
+  const selectMembersByUsername = db.prepare('SELECT * FROM staff_members WHERE username = ? AND disabled = 0');
+  const selectMembers = db.prepare('SELECT username, disabled FROM staff_members WHERE partner_id = ? ORDER BY username');
+  const selectMemberAssignments = db.prepare('SELECT shop_id AS shopId, can_refund AS canRefund FROM shop_assignments WHERE partner_id = ? AND username = ?');
+  const insertMember = db.prepare('INSERT OR IGNORE INTO staff_members VALUES (?, ?, ?, ?, ?)');
   const upsertAssignment = db.prepare(`
-    INSERT INTO shop_assignments VALUES (?, ?, ?)
-    ON CONFLICT (username, shop_id) DO UPDATE SET can_refund = excluded.can_refund
+    INSERT INTO shop_assignments VALUES (?, ?, ?, ?)
+    ON CONFLICT (partner_id, username, shop_id) DO UPDATE SET can_refund = excluded.can_refund
   `);
-  const deleteAssignment = db.prepare('DELETE FROM shop_assignments WHERE username = ? AND shop_id = ?');
+  const deleteAssignment = db.prepare('DELETE FROM shop_assignments WHERE partner_id = ? AND username = ? AND shop_id = ?');
+  const insertSession = db.prepare('INSERT INTO staff_sessions VALUES (?, ?, ?, ?, ?, ?)');
+  const selectSession = db.prepare('SELECT * FROM staff_sessions WHERE token_hash = ?');
+  const deleteSession = db.prepare('DELETE FROM staff_sessions WHERE token_hash = ?');
   const selectPartner = db.prepare('SELECT seller FROM partners WHERE id = ?');
   const updatePartner = db.prepare('UPDATE partners SET seller = ? WHERE id = ?');
   const readRenterCopy = db.prepare('SELECT content FROM shop_renter_copy WHERE shop_id = ?');
@@ -202,7 +246,7 @@ export function openShopManagement(db, { staffPassword, demoOwners = [], transac
     const row = selectShop.get(shopId);
     if (!row || row.partner_id !== actor.partnerId) throw missing();
     if (actor.role === 'owner') return { row, canRefund: true };
-    const assignment = selectAssignment.get(actor.username, shopId);
+    const assignment = selectAssignment.get(actor.partnerId, actor.username, shopId);
     if (!assignment) throw missing();
     return { row, canRefund: Boolean(assignment.can_refund) };
   }
@@ -218,29 +262,88 @@ export function openShopManagement(db, { staffPassword, demoOwners = [], transac
 
   function shops(actor) {
     const ids = actor.role === 'owner' ? selectShopIds.all(actor.partnerId)
-      : selectStaffShopIds.all(actor.partnerId, actor.username);
+      : selectStaffShopIds.all(actor.partnerId, actor.partnerId, actor.username);
     return ids.map(({ id }) => {
       const { row, canRefund } = accessible(actor, id);
       return { id, name: row.name, canRefund };
     });
   }
 
+  function accountFor(partnerId, username) {
+    const owner = selectOwner.get(partnerId, username);
+    if (owner) return { row: owner, role: 'owner' };
+    const member = selectMember.get(partnerId, username);
+    if (member) return { row: member, role: 'staff' };
+    return null;
+  }
+
   return {
-    authenticate(header) {
+    login({ partnerId, username, password }) {
+      const validPassword = typeof password === 'string' && password.length > 0 && password.length <= 128;
+      const validInput = typeof partnerId === 'string' && typeof username === 'string' &&
+        partnerId.length > 0 && partnerId.length <= 50 && username.length > 0 && username.length <= 50 && validPassword;
+      if (!validInput) {
+        if (validPassword) scryptSync(password, dummySalt, 32);
+        return null;
+      }
+      const match = accountFor(partnerId, username);
+      if (!match || match.row.disabled) {
+        scryptSync(password, dummySalt, 32);
+        return null;
+      }
+      if (!verifyPassword(password, match.row)) return null;
+      const token = randomBytes(32).toString('base64url');
+      const tokenHash = createHash('sha256').update(token).digest('hex');
+      const createdAt = now();
+      insertSession.run(tokenHash, partnerId, username, match.role, createdAt, createdAt + sessionTtlMs);
+      return { token, session: { partnerId, username, role: match.role } };
+    },
+    authenticateSession(token) {
+      if (typeof token !== 'string' || !token) return null;
+      const tokenHash = createHash('sha256').update(token).digest('hex');
+      const session = selectSession.get(tokenHash);
+      if (!session) return null;
+      if (session.expires_at <= now()) {
+        deleteSession.run(tokenHash);
+        return null;
+      }
+      const account = session.role === 'owner'
+        ? selectOwner.get(session.partner_id, session.username)
+        : session.role === 'staff'
+          ? selectMember.get(session.partner_id, session.username)
+          : null;
+      if (!account || account.disabled) {
+        deleteSession.run(tokenHash);
+        return null;
+      }
+      return { partnerId: session.partner_id, username: session.username, role: session.role };
+    },
+    logoutSession(token) {
+      if (typeof token !== 'string' || !token) return false;
+      const tokenHash = createHash('sha256').update(token).digest('hex');
+      return deleteSession.run(tokenHash).changes > 0;
+    },
+    authenticateBasic(header) {
       const match = header?.match(/^Basic ([\w+/=]+)$/i);
       if (!match) return null;
       const credentials = Buffer.from(match[1], 'base64').toString();
       const separator = credentials.indexOf(':');
       if (separator < 0) return null;
-      const username = credentials.slice(0, separator);
+      const rawUser = credentials.slice(0, separator);
       const password = credentials.slice(separator + 1);
-      const owner = owners.get(username);
-      if (owner && timingSafeEqual(owner.passwordHash, createHash('sha256').update(password).digest())) {
-        return { username, partnerId: owner.partnerId, role: 'owner' };
+      if (!password || password.length > 128) return null;
+      if (rawUser.includes('/')) {
+        const slash = rawUser.indexOf('/');
+        const found = accountFor(rawUser.slice(0, slash), rawUser.slice(slash + 1));
+        if (found && verifyPassword(password, found.row)) {
+          return { username: found.row.username, partnerId: found.row.partner_id, role: found.role };
+        }
+        return null;
       }
-      const member = selectMember.get(username);
-      if (member && timingSafeEqual(Buffer.from(member.password_hash, 'hex'), scryptSync(password, member.salt, 32))) {
-        return { username, partnerId: member.partner_id, role: 'staff' };
+      for (const [rows, role] of [[selectOwnersByUsername.all(rawUser), 'owner'], [selectMembersByUsername.all(rawUser), 'staff']]) {
+        for (const row of rows) {
+          if (verifyPassword(password, row)) return { username: row.username, partnerId: row.partner_id, role };
+        }
       }
       return null;
     },
@@ -339,9 +442,10 @@ export function openShopManagement(db, { staffPassword, demoOwners = [], transac
     },
     members(actor) {
       requireOwner(actor);
-      return selectMembers.all(actor.partnerId).map(({ username }) => ({
+      return selectMembers.all(actor.partnerId).map(({ username, disabled }) => ({
         username,
-        assignments: selectMemberAssignments.all(username).map(({ shopId, canRefund }) => ({
+        disabled: Boolean(disabled),
+        assignments: selectMemberAssignments.all(actor.partnerId, username).map(({ shopId, canRefund }) => ({
           shopId, canRefund: Boolean(canRefund),
         })),
       }));
@@ -352,22 +456,23 @@ export function openShopManagement(db, { staffPassword, demoOwners = [], transac
           typeof password !== 'string' || password.length < 12 || password.length > 128) {
         throw new OperationError(400, 'Podaj login (3–50 małych liter, cyfr lub myślników) i hasło (12–128 znaków).');
       }
-      if (owners.has(username)) throw new OperationError(409, 'Ten login jest zajęty.');
-      const salt = randomBytes(16).toString('hex');
-      const passwordHash = scryptSync(password, salt, 32).toString('hex');
-      if (insertMember.run(username, actor.partnerId, salt, passwordHash).changes === 0) {
-        throw new OperationError(409, 'Ten login jest zajęty.');
-      }
-      return { username, assignments: [] };
+      return transaction(() => {
+        if (selectOwner.get(actor.partnerId, username) || selectMember.get(actor.partnerId, username)) {
+          throw new OperationError(409, 'Ten login jest zajęty.');
+        }
+        const { salt, passwordHash } = hashPassword(password);
+        insertMember.run(actor.partnerId, username, salt, passwordHash, 0);
+        return { username, disabled: false, assignments: [] };
+      });
     },
     assignment(actor, username, { shopId, canRefund, assigned = true }) {
       requireOwner(actor);
-      const member = selectMember.get(username);
-      if (!member || member.partner_id !== actor.partnerId || typeof shopId !== 'string') throw missing();
+      const member = selectMember.get(actor.partnerId, username);
+      if (!member || typeof shopId !== 'string') throw missing();
       accessible(actor, shopId);
       if (typeof canRefund !== 'boolean' || typeof assigned !== 'boolean') throw badSettings();
-      if (assigned) upsertAssignment.run(username, shopId, Number(canRefund));
-      else deleteAssignment.run(username, shopId);
+      if (assigned) upsertAssignment.run(actor.partnerId, username, shopId, Number(canRefund));
+      else deleteAssignment.run(actor.partnerId, username, shopId);
       return { shopId, canRefund: assigned && canRefund, assigned };
     },
   };

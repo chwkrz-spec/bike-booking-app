@@ -1,9 +1,10 @@
-import { formatAmount, formatInstant, get, request, showError } from './common.js';
+import { bindStaffAuth, formatAmount, formatInstant, get, request, showError } from './common.js';
 
 const form = get('dashboard-filters');
 const shop = get('dashboard-shop');
 const results = get('dashboard-results');
 const submit = form.querySelector('button');
+const loginForm = get('login-form');
 const labels = { confirmed: 'Potwierdzone', cancelled: 'Anulowane', no_show: 'No-Show' };
 
 function showShops(shops) {
@@ -71,8 +72,51 @@ async function refresh() {
   }
 }
 
+function clearSession() {
+  get('session-bar').hidden = true;
+  get('session-identity').textContent = '';
+  get('dashboard-header').hidden = true;
+  get('dashboard-controls').hidden = true;
+  results.hidden = true;
+  get('error').hidden = true;
+  get('login-error').hidden = true;
+  loginForm.reset();
+  get('login-card').hidden = false;
+}
+
+async function initializeSession(session) {
+  get('login-card').hidden = true;
+  get('login-error').hidden = true;
+  get('dashboard-header').hidden = false;
+  get('session-identity').textContent = session.partnerId + ' · ' + session.username;
+  get('session-bar').hidden = false;
+  if (session.role !== 'owner') {
+    get('dashboard-controls').hidden = true;
+    results.hidden = true;
+    showError(new Error('Brak uprawnień do panelu właściciela.'));
+    return;
+  }
+  get('dashboard-controls').hidden = false;
+  await refresh();
+}
+
+bindStaffAuth({
+  onLogin: initializeSession,
+  onLogout: clearSession,
+});
+
 form.addEventListener('submit', (event) => {
   event.preventDefault();
   refresh();
 });
-await refresh();
+
+try {
+  const session = await request('/api/staff/session');
+  await initializeSession(session);
+} catch (error) {
+  if (error.status === 401) clearSession();
+  else {
+    get('dashboard-header').hidden = false;
+    showError(error);
+  }
+}

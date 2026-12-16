@@ -1,4 +1,4 @@
-import { formatAmount, formatSlot, get, request, showError } from './common.js';
+import { bindStaffAuth, formatAmount, formatSlot, get, request, showError } from './common.js';
 import { amendmentControls } from './staff-amendments.js';
 import { catalogForms, equipmentOperations, pickupControls, stockForms } from './staff-equipment.js';
 
@@ -18,6 +18,8 @@ const policyForm = get('cancellation-policy');
 const policyPath = '/api/staff/cancellation-policy';
 const bookingStatus = { confirmed: 'Potwierdzona', cancelled: 'Anulowana', no_show: 'No-Show' };
 const assignmentForm = get('assignment');
+const loginForm = get('login-form');
+const boundForms = new WeakSet();
 let owner;
 let members = [];
 let viewingShop = 0;
@@ -194,6 +196,8 @@ async function refreshShops(selected = shopSelect.value) {
 }
 
 function saves(form, callback) {
+  if (boundForms.has(form)) return;
+  boundForms.add(form);
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
     const button = event.submitter;
@@ -274,9 +278,32 @@ assignmentForm.elements.assigned.addEventListener('change', () => {
   assignmentForm.elements.canRefund.disabled = !assignmentForm.elements.assigned.checked;
 });
 
-try {
-  const session = await request('/api/staff/session');
+function clearSession() {
+  owner = false;
+  members = [];
+  viewingShop++;
+  get('session-bar').hidden = true;
+  get('session-identity').textContent = '';
+  for (const id of [
+    'bookings-card', 'assisted-booking', 'shop-admin', 'owner-schedule', 'owner-catalog',
+    'partner-admin', 'policy-admin', 'widgets-admin', 'member-admin', 'owner-dashboard-link',
+  ]) get(id).hidden = true;
+  get('reservations').replaceChildren();
+  shopSelect.replaceChildren();
+  get('error').hidden = true;
+  get('saved').hidden = true;
+  get('login-error').hidden = true;
+  loginForm.reset();
+  get('login-card').hidden = false;
+}
+
+async function initializeSession(session) {
   owner = session.role === 'owner';
+  get('login-card').hidden = true;
+  get('login-error').hidden = true;
+  get('session-identity').textContent = session.partnerId + ' · ' + session.username;
+  get('session-bar').hidden = false;
+  get('bookings-card').hidden = false;
   get('owner-dashboard-link').hidden = !owner;
   for (const id of ['owner-schedule', 'owner-catalog', 'partner-admin', 'policy-admin', 'member-admin']) get(id).hidden = !owner;
   await refreshShops();
@@ -287,8 +314,22 @@ try {
     for (const [field, value] of Object.entries(policy)) policyForm.elements[field].value = value;
     for (const [field, value] of Object.entries(partner)) partnerForm.elements[field].value = value;
   }
+}
+
+bindStaffAuth({
+  onLogin: initializeSession,
+  onLogout: clearSession,
+});
+
+try {
+  const session = await request('/api/staff/session');
+  await initializeSession(session);
 } catch (error) {
-  showError(error);
+  if (error.status === 401) clearSession();
+  else {
+    get('bookings-card').hidden = false;
+    showError(error);
+  }
 }
 
 get('refresh-bookings').addEventListener('click', refreshShop);
