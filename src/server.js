@@ -6,6 +6,7 @@ import { isIP } from 'node:net';
 import { pathToFileURL } from 'node:url';
 import { openBooking } from './booking.js';
 import { OperationError } from './operation-error.js';
+import { clientIp, createSlidingWindowLimiter, RateLimitError } from './rate-limit.js';
 
 const mutatingMethods = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
@@ -104,9 +105,16 @@ async function file(response, name, type = 'text/html', { widgetMode, noIndex } 
   response.end(content);
 }
 
-function json(response, status, value) {
-  response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+function json(response, status, value, headers = {}) {
+  response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...headers });
   response.end(JSON.stringify(value));
+}
+
+function loginAccountKey(partnerId, username) {
+  if (typeof partnerId !== 'string' || !partnerId || typeof username !== 'string' || !username) {
+    return null;
+  }
+  return JSON.stringify([partnerId, username]);
 }
 
 async function body(request) {
@@ -144,7 +152,28 @@ export function createApp({
   publicOrigin,
   operatorToken,
   verifyPayment,
+  trustProxy = process.env.TRUST_PROXY === '1',
 } = {}) {
+  const loginIpLimiter = createSlidingWindowLimiter({ limit: 5, now });
+  const loginAccountLimiter = createSlidingWindowLimiter({ limit: 5, now });
+  const checkoutIpLimiter = createSlidingWindowLimiter({ limit: 10, now });
+  const holdRateLimitFor = (request) => {
+    const ip = clientIp(request, { trustProxy });
+    return {
+      onBeforeNewHold() {
+        const check = checkoutIpLimiter.check(ip);
+        if (!check.allowed) {
+          throw new RateLimitError(
+            'Zbyt wiele utworzonych blokad rezerwacji. Spróbuj ponownie za chwilę.',
+            check.retryAfterSeconds,
+          );
+        }
+      },
+      onNewHold() {
+        checkoutIpLimiter.record(ip);
+      },
+    };
+  };
   const canonicalOrigin = requireHttpsOrigin
     ? validateServerPublicOrigin(publicOrigin, { allowInsecureLocal: false })
     : publicOrigin
@@ -194,8 +223,20 @@ export function createApp({
         }
         if (path === '/api/staff/login' && method === 'POST') {
           const { partnerId, username, password } = await staffBody(request);
+          const ip = clientIp(request, { trustProxy });
+          const accountKey = loginAccountKey(partnerId, username);
+          const ipCheck = loginIpLimiter.check(ip);
+          const accountCheck = accountKey ? loginAccountLimiter.check(accountKey) : { allowed: true, retryAfterSeconds: 0 };
+          if (!ipCheck.allowed || !accountCheck.allowed) {
+            throw new RateLimitError(
+              'Zbyt wiele nieudanych prób logowania. Spróbuj ponownie za chwilę.',
+              Math.max(ipCheck.retryAfterSeconds, accountCheck.retryAfterSeconds),
+            );
+          }
           const result = management.login({ partnerId, username, password });
           if (!result) {
+            loginIpLimiter.record(ip);
+            if (accountKey) loginAccountLimiter.record(accountKey);
             return json(response, 401, { error: 'Nieprawidłowy identyfikator wypożyczalni, login lub hasło.' });
           }
           response.setHeader('Set-Cookie', sessionCookieHeader(sessionCookieName, result.token, secureSession, 43200));
@@ -421,7 +462,7 @@ export function createApp({
       if (method === 'POST' && widgetCheckout) {
         const selection = await body(request);
         const shopId = widgets.selectedShop(widgetCheckout[1], selection.shopId);
-        return json(response, 201, booking.hold({ ...selection, shopId }));
+        return json(response, 201, booking.hold({ ...selection, shopId }, holdRateLimitFor(request)));
       }
       if (method === 'GET' && path === '/api/offer') {
         return json(response, 200, booking.offer(
@@ -432,7 +473,9 @@ export function createApp({
           },
         ));
       }
-      if (method === 'POST' && path === '/api/checkouts') return json(response, 201, booking.hold(await body(request)));
+      if (method === 'POST' && path === '/api/checkouts') {
+        return json(response, 201, booking.hold(await body(request), holdRateLimitFor(request)));
+      }
       if (method === 'GET' && checkout) return json(response, 200, booking.checkout(checkout[1]));
 
       if (method === 'GET' && /^\/booking\/[\w-]+$/.test(path)) {
@@ -462,7 +505,8 @@ export function createApp({
       json(response, 404, { error: 'Nie znaleziono strony.' });
     } catch (error) {
       if (error instanceof OperationError) {
-        return json(response, error.status, { error: error.message, ...(error.language === 'en' && { language: 'en' }) });
+        const headers = error.retryAfterSeconds ? { 'Retry-After': String(error.retryAfterSeconds) } : undefined;
+        return json(response, error.status, { error: error.message, ...(error.language === 'en' && { language: 'en' }) }, headers);
       }
       console.error(error);
       json(response, 500, { error: 'Wystąpił błąd. Spróbuj ponownie.' });
