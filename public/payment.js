@@ -19,6 +19,10 @@ function showStatus(checkout) {
       get('payment-status').textContent = cancelled
         ? t('Płatność przerwana.', 'Payment interrupted.')
         : t('Czekamy na potwierdzenie płatności.', 'Waiting for payment confirmation.');
+    }
+    const waitingForLatePayment = ['expired', 'replaced'].includes(checkout.status) &&
+      Date.parse(checkout.serverTime) < Date.parse(checkout.expiresAt) + 5 * 60_000;
+    if (checkout.status === 'payment' || waitingForLatePayment) {
       poll = setTimeout(() => load().catch(showError), 2500);
     }
   }

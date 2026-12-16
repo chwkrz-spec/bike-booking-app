@@ -1,0 +1,66 @@
+import assert from 'node:assert/strict';
+import { createHmac, randomUUID } from 'node:crypto';
+import { staffAuthorization, startTestApp } from './support.js';
+
+export const staff = { Authorization: staffAuthorization };
+export const account = 'acct_test';
+export const secret = 'whsec_fixture';
+export const date = '2027-01-15T13:03:00.000Z';
+export const post = (app, path, body, headers) => app.request(path, { method: 'POST', body, headers });
+
+export async function stripeFixture(t, assisted = false, databasePath) {
+  let elapsed = 0;
+  const calls = [];
+  let session, refund;
+  let checkoutCount = 0;
+  const stripe = {
+    active: true, account, key: 'sk_test_fixture', secret, blik: !assisted, origin: 'http://127.0.0.1:3000',
+    async transport(url, { headers, body }) {
+      assert.equal(headers['Stripe-Account'], account);
+      calls.push({ url, headers, body });
+      if (url.endsWith('sessions')) {
+        const id = ++checkoutCount === 1 ? 'cs_test_fixture' : 'cs_test_fixture_' + checkoutCount;
+        session = { id, url: 'https://checkout.stripe.com/c/pay/test',
+          livemode: false, status: 'open', currency: 'pln', client_reference_id: body.get('client_reference_id'),
+          amount_total: Number(body.get('line_items[0][price_data][unit_amount]')) };
+        return Response.json(session);
+      }
+      if (url.endsWith('refunds')) {
+        refund = { id: 're_test', payment_intent: 'pi_demo', amount: Number(body.get('amount')),
+          metadata: { request_id: body.get('metadata[request_id]') }, currency: 'pln', status: 'pending' };
+        return Response.json(refund);
+      }
+      if (url.endsWith('re_test')) return Response.json({ ...refund, status: 'succeeded' });
+      return Response.json(session);
+    },
+  };
+  const app = await startTestApp(t, { stripe, date, allowSimulatedRefunds: true, ...(databasePath && { databasePath }) });
+  const shop = '/api/staff/shops/warszawa-demo';
+  await post(app, shop + '/catalog', { id: 'rower-turystyczny', kind: 'bike', name: 'Rower turystyczny',
+    hourlyRate: 10000, dayRate: null, fullDayRate: null }, staff);
+  await post(app, '/api/staff/cancellation-policy', {
+    freeCancellationMinutes: 1440, lateRefundPercent: 40, noShowGraceMinutes: 45,
+  }, staff);
+  const selection = app.selection((await app.request('/api/offer')).body);
+  const email = 'renter@example.test';
+  const hold = assisted ? (await post(app, shop + '/payment-links', { ...selection, email, requestId: randomUUID() }, staff)).body.checkout
+    : (await post(app, '/api/checkouts', selection)).body;
+  const path = '/api/checkouts/' + hold.id;
+  const advance = minutes => { elapsed += minutes; app.advance(minutes); };
+  if (assisted) advance(8);
+  const details = assisted ? { termsVersion: hold.termsVersion } : { email, phone: '+48 500 123 456' };
+  const payment = await post(app, path + '/payment', { ...details, acceptedTerms: true, riderHeights: [176] });
+  assert.equal(payment.status, 200, JSON.stringify(payment.body));
+  const open = () => fetch(app.origin + payment.body.paymentUrl, { redirect: 'manual' });
+  assert.equal((await open()).headers.get('location'), 'https://checkout.stripe.com/c/pay/test');
+  await open();
+  assert.equal(calls.length, 1);
+  function notify(change = {}, owner = account, signature, event = {}) {
+    const body = { account: owner, type: 'checkout.session.completed', livemode: false, ...event,
+      data: { object: { ...session, payment_status: 'paid', payment_intent: 'pi_demo', ...change } } };
+    const ts = Date.parse(date) / 1000 + elapsed * 60;
+    const hmac = createHmac('sha256', secret).update(ts + '.' + JSON.stringify(body)).digest('hex');
+    return post(app, '/api/stripe/webhook', body, { 'stripe-signature': signature ?? 't=' + ts + ',v1=' + hmac });
+  }
+  return { app, path, notify, calls, stripe, advance, open, id: session.client_reference_id };
+}
