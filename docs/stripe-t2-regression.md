@@ -13,4 +13,4 @@ Zakres [#34](https://github.com/chwkrz-spec/bike-booking-app/issues/34) i [#31](
 
 `node --test test/stripe.test.js test/stripe.browser.js` zakończyło się wynikiem 10/10. Przed poprawkami test strony wyniku kończył się przekroczeniem limitu oczekiwania, a test powtórnego przypisania transakcji otrzymywał HTTP 500.
 
-Próba z rzeczywistym środowiskiem testowym (sandbox) Stripe pozostaje do wykonania. Dotyczy to dostępności karty i BLIKA, rozliczenia prowizji oraz ustalenia płatnika opłat operatora.
+Po poprawce Checkout zaliczono [próbę kartową 100/40 PLN w środowisku testowym Stripe (sandbox)](stripe-results.md#wyniki-po-stronie-stripe). BLIK i kwota opłaty Stripe pozostają niepotwierdzone.

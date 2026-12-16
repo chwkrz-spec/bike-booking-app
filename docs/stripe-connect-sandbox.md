@@ -59,6 +59,8 @@ Testy `npm test` oraz `npm run test:browser` nie wymagają sekretów. Odpowiedzi
 
 ## Wynik sprawdzenia środowiska testowego, 16 grudnia 2026
 
+**Stan sprzed poprawki Checkout.** Późniejsza [próba kartowa 100/40 PLN](stripe-results.md#wyniki-po-stronie-stripe) zakończyła się powodzeniem. Poniższe ograniczenia kont dotyczą pierwszego sprawdzenia.
+
 - Stripe API przyjęło testowy klucz platformy i zwróciło `livemode=false`. Uprawnienie `blik_payments` platformy i obu polskich kont połączonych jest nieaktywne lub nieprzyznane. Po przygotowaniu konta kartę można sprawdzić z `STRIPE_BLIK=0`.
 - Oba polskie konta testowe mają nieaktywne `card_payments` i status `requirements.past_due`. Stripe wymaga typu działalności, adresu witryny oraz testowych danych przedstawiciela: imienia i nazwiska, daty urodzenia, narodowości, adresu, e-maila i telefonu. Dla jednego konta wymaga też opisu produktu. Właściciel może dokończyć konfigurację wybranego konta w panelu testowym.
 - Stripe CLI 1.56.4 dla macOS ARM uruchomił testowy nasłuch kont połączonych i wydał osobny sekret podpisu. W konfiguracji lokalnej brakowało prawidłowych ustawień `STRIPE_CONNECTED_ACCOUNT` i `STRIPE_WEBHOOK_SECRET`. Dostarczenie podpisanego zdarzenia do aplikacji pozostaje do sprawdzenia po konfiguracji konta.
@@ -68,4 +70,4 @@ Testy `npm test` oraz `npm run test:browser` nie wymagają sekretów. Odpowiedzi
 
 Wynik BLIKA jest **nieweryfikowalny**: kontrola z 16 grudnia 2026 wykazała nieaktywne lub nieprzyznane `blik_payments` zarówno na platformie, jak i na obu sprawdzonych polskich kontach połączonych. Nie wykonano testowej płatności BLIK ani próby jej odrzucenia.
 
-Ponów kontrolę po aktywacji `blik_payments` na platformie i wybranym koncie połączonym oraz po usunięciu zaległych wymagań konta i aktywacji `card_payments` oraz `charges_enabled`. Uruchom ponownie preflight i skonfiguruj nasłuch podpisanych powiadomień. Dopiero gdy BLIK jest aktywny po obu stronach, ustaw `STRIPE_BLIK=1`, wykonaj płatność testową w PLN i sprawdź pojedyncze potwierdzenie oraz brak potwierdzenia po odrzuceniu. Zapisz wynik bez sekretów i prywatnych linków. Do czasu spełnienia warunków używaj `STRIPE_BLIK=0`; próba kartą również pozostaje zablokowana do zakończenia konfiguracji konta.
+Ponów kontrolę po aktywacji `blik_payments` na platformie i wybranym koncie połączonym oraz po usunięciu zaległych wymagań konta i aktywacji `card_payments` oraz `charges_enabled`. Uruchom ponownie preflight i skonfiguruj nasłuch podpisanych powiadomień. Dopiero gdy BLIK jest aktywny po obu stronach, ustaw `STRIPE_BLIK=1`, wykonaj płatność testową w PLN i sprawdź pojedyncze potwierdzenie oraz brak potwierdzenia po odrzuceniu. Zapisz wynik bez sekretów i prywatnych linków. Do czasu spełnienia warunków używaj `STRIPE_BLIK=0`.

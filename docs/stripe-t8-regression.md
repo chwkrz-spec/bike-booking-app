@@ -1,6 +1,15 @@
 # Porównanie rozliczeń kartowych (#40)
 
-**Stan lokalny**. Polecenie `node --test test/stripe.test.js test/stripe-settlement.test.js` sprawdza historię zwrotów i kwoty w panelu właściciela z lokalnymi odpowiedziami Stripe. Każdy z trzech przypadków przeszedł od oczekiwania do zakończenia zwrotu. Aplikacja zleciła korektę prowizji. Brak danych z obu kont Stripe o faktycznej korekcie i płatniku opłat operatora. Odbiór finansowy pozostaje otwarty do czasu wykonania próby po #36.
+**Stan lokalny**. Polecenie `node --test test/stripe.test.js test/stripe-settlement.test.js` sprawdza historię zwrotów i kwoty w panelu właściciela z lokalnymi odpowiedziami Stripe. Każdy z trzech przypadków przeszedł od oczekiwania do zakończenia zwrotu. Aplikacja zleciła korektę prowizji.
+
+## Odbiór w Stripe
+
+| Kryterium #40 | Wynik |
+| --- | --- |
+| A. Anulowanie przez prywatny link | **Zaliczone kartą.** Z wpłaty 100 PLN zwrócono raz 40 PLN. Stripe potwierdził korektę prowizji z 5 do 3 PLN. [Podział kwot](stripe-results.md#wyniki-po-stronie-stripe) |
+| B. Pełny zwrot przez obsługę (ADR-0004) | Tylko lokalnie. Potrzebna osobna rezerwacja w Stripe. |
+| C. Usunięcie pozycji przy odbiorze (ADR-0005) | Tylko lokalnie. Potrzebna kolejna rezerwacja w Stripe. |
+| Historia, stany zwrotów i opłaty obu kont | Częściowo. Dla A ustawienie `controller.fees.payer = application` wskazuje platformę, zgodnie z ADR-0001. Wypożyczalni potrącono tylko prowizję. Raport szczegółowy wymaga danych produkcyjnych, więc kwota opłaty Stripe jest nieznana. Dla B i C pozostaje porównanie historii i stanów z oboma kontami. |
 
 ## Próba właściciela
 
