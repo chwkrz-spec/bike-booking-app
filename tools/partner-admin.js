@@ -1,5 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 import { parseArgs } from 'node:util';
+import { openAuditLog } from '../src/audit-log.js';
 import { openShopManagement } from '../src/shop-management.js';
 
 const USAGE = `Usage:
@@ -60,7 +61,7 @@ function openAdminManagement(databasePath) {
     PRAGMA foreign_keys = ON;
     PRAGMA secure_delete = ON;
   `);
-  return { db, management: openShopManagement(db) };
+  return { db, management: openShopManagement(db, { auditLog: openAuditLog(db) }) };
 }
 
 async function run(argv) {

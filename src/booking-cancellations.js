@@ -8,7 +8,7 @@ const tokenPattern = /^[A-Za-z0-9_-]{43}$/;
 const hashToken = (token) => createHash('sha256').update(token).digest('hex');
 
 export function openBookingCancellations(db, {
-  policies, refunds, simulator, management, now, languageOf, itemsForBooking, allocationForBooking, canCancelBooking,
+  policies, refunds, simulator, management, now, languageOf, itemsForBooking, allocationForBooking, canCancelBooking, auditLog,
 }) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS booking_links (
@@ -102,7 +102,7 @@ export function openBookingCancellations(db, {
     return canCancelBooking(booking) && time >= booking.pickup_at + policies.agreed(booking).noShowGraceMinutes * 60_000;
   }
 
-  function cancel(booking, time, source, { approvedBy, expectedRefund } = {}) {
+  function cancel(booking, time, source, { approvedBy, expectedRefund, actor } = {}) {
     const language = source === 'renter' ? languageOf(booking) : 'pl';
     const previous = readCancellation.get(booking.booking_id);
     if (previous && (previous.source === 'no-show') === (source === 'no-show')) return view(booking, time, language);
@@ -125,6 +125,20 @@ export function openBookingCancellations(db, {
     recordCancellation.run(booking.booking_id, source, time);
     const status = source === 'no-show' ? 'no_show' : 'cancelled';
     release.run(status, booking.id);
+    if (actor) {
+      auditLog?.record({
+        actorRole: actor.role,
+        actorPartnerId: actor.partnerId,
+        actorUsername: actor.username,
+        ip: actor.ip ?? null,
+        action: source === 'no-show' ? 'booking.marked_no_show' : 'booking.cancelled_by_partner',
+        targetType: 'booking',
+        targetId: booking.booking_id,
+        partnerId: actor.partnerId,
+        shopId: booking.shop_id,
+        details: source === 'no-show' ? {} : { refundAmount: amount },
+      });
+    }
     return view({ ...booking, status }, time, language);
   }
 
@@ -159,13 +173,13 @@ export function openBookingCancellations(db, {
       if (!management.accessible(actor, booking.shop_id).canRefund) {
         throw new OperationError(403, 'Ta operacja wymaga uprawnień do zwrotów.');
       }
-      return cancel(booking, now(), 'partner', { approvedBy: actor.username });
+      return cancel(booking, now(), 'partner', { approvedBy: actor.username, actor });
     },
     markNoShow(actor, shopId, id) {
       management.accessible(actor, shopId);
       const booking = find(staffBooking, id);
       if (booking.shop_id !== shopId) throw new OperationError(404, 'Nie znaleziono rezerwacji.');
-      return cancel(booking, now(), 'no-show');
+      return cancel(booking, now(), 'no-show', { actor });
     },
     staffSummary(actor, booking, time) {
       const { canRefund } = management.accessible(actor, booking.shop_id);

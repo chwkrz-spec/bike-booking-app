@@ -1,4 +1,5 @@
 import { createHash, randomBytes, randomUUID, scryptSync, timingSafeEqual } from 'node:crypto';
+import { openAuditLog, safeAuditIdentifier } from './audit-log.js';
 import { equipment, shop } from './catalog.js';
 import { OperationError } from './operation-error.js';
 
@@ -125,7 +126,8 @@ function verifyPassword(password, row) {
   return actual.length === expected.length && timingSafeEqual(actual, expected);
 }
 
-export function openShopManagement(db, { staffPassword, demoOwners = [], transaction, now = Date.now } = {}) {
+export function openShopManagement(db, { staffPassword, demoOwners = [], transaction, now = Date.now, auditLog } = {}) {
+  const audit = auditLog ?? openAuditLog(db, { now });
   const runTransaction = transaction ?? ((operation) => {
     db.exec('BEGIN IMMEDIATE');
     try {
@@ -296,13 +298,29 @@ export function openShopManagement(db, { staffPassword, demoOwners = [], transac
     return { row, canRefund: Boolean(assignment.can_refund) };
   }
 
-  function settings(actor, shopId, input) {
+  function applySettings(actor, shopId, input) {
     const { row } = accessible(actor, shopId);
     const current = { ...defaultSettings, ...JSON.parse(row.settings) };
     if (input === undefined) return current;
     const next = settingsUpdate(input, current, actor.role === 'owner');
     updateSettings.run(JSON.stringify(next), shopId);
     return next;
+  }
+
+  function settings(actor, shopId, input) {
+    if (input === undefined) return applySettings(actor, shopId);
+    return runTransaction(() => {
+      const next = applySettings(actor, shopId, input);
+      recordActorAudit(actor, {
+        action: 'shop.settings_updated',
+        targetType: 'shop',
+        targetId: shopId,
+        partnerId: actor.partnerId,
+        shopId,
+        details: { fields: Object.keys(input) },
+      });
+      return next;
+    });
   }
 
   function shops(actor) {
@@ -318,23 +336,47 @@ export function openShopManagement(db, { staffPassword, demoOwners = [], transac
     return Boolean(selectOwner.get(partnerId, username) || selectMember.get(partnerId, username));
   }
 
-  function resetAccountPassword(selectAccount, updatePassword, notFound, partnerId, username, password) {
+  function recordActorAudit(actor, entry) {
+    audit.record({
+      actorRole: actor.role,
+      actorPartnerId: actor.partnerId ?? null,
+      actorUsername: actor.username ?? null,
+      ip: actor.ip ?? null,
+      ...entry,
+    });
+  }
+
+  function resetAccountPassword(selectAccount, updatePassword, notFound, partnerId, username, password, { actor, action, targetType }) {
     validatePassword(password);
     return runTransaction(() => {
       if (!selectAccount.get(partnerId, username)) throw notFound();
       const { salt, passwordHash } = hashPassword(password);
       updatePassword.run(salt, passwordHash, partnerId, username);
       const sessionsRevoked = deleteAccountSessions.run(partnerId, username).changes;
+      recordActorAudit(actor, {
+        action,
+        targetType,
+        targetId: username,
+        partnerId,
+        details: { username, sessionsRevoked },
+      });
       return { partnerId, username, sessionsRevoked };
     });
   }
 
-  function setAccountDisabled(selectAccount, updateDisabled, notFound, partnerId, username, disabled) {
+  function setAccountDisabled(selectAccount, updateDisabled, notFound, partnerId, username, disabled, { actor, disableAction, enableAction, targetType }) {
     if (typeof disabled !== 'boolean') throw badSettings();
     return runTransaction(() => {
       if (!selectAccount.get(partnerId, username)) throw notFound();
       updateDisabled.run(Number(disabled), partnerId, username);
       const sessionsRevoked = disabled ? deleteAccountSessions.run(partnerId, username).changes : 0;
+      recordActorAudit(actor, {
+        action: disabled ? disableAction : enableAction,
+        targetType,
+        targetId: username,
+        partnerId,
+        details: { username, disabled, sessionsRevoked },
+      });
       return { partnerId, username, disabled, sessionsRevoked };
     });
   }
@@ -348,25 +390,64 @@ export function openShopManagement(db, { staffPassword, demoOwners = [], transac
   }
 
   return {
-    login({ partnerId, username, password }) {
+    login({ partnerId, username, password, ip = null }) {
+      const recordFailedLogin = (reason) => {
+        const safePartnerId = safeAuditIdentifier(partnerId);
+        const safeUsername = safeAuditIdentifier(username);
+        audit.record({
+          actorRole: 'anonymous',
+          ip,
+          action: 'auth.login.failed',
+          targetType: 'account',
+          targetId: safeUsername,
+          partnerId: safePartnerId,
+          details: {
+            ...(safePartnerId && { partnerId: safePartnerId }),
+            ...(safeUsername && { username: safeUsername }),
+            reason,
+          },
+        });
+      };
       const validPassword = typeof password === 'string' && password.length > 0 && password.length <= 128;
       const validInput = typeof partnerId === 'string' && typeof username === 'string' &&
         partnerId.length > 0 && partnerId.length <= 50 && username.length > 0 && username.length <= 50 && validPassword;
       if (!validInput) {
         if (validPassword) scryptSync(password, dummySalt, 32);
+        recordFailedLogin('invalid_input');
         return null;
       }
       const match = accountFor(partnerId, username);
       if (!match || match.row.disabled) {
         scryptSync(password, dummySalt, 32);
+        recordFailedLogin(match?.row.disabled ? 'account_disabled' : 'invalid_credentials');
         return null;
       }
-      if (!verifyPassword(password, match.row)) return null;
-      const token = randomBytes(32).toString('base64url');
-      const tokenHash = createHash('sha256').update(token).digest('hex');
-      const createdAt = now();
-      insertSession.run(tokenHash, partnerId, username, match.role, createdAt, createdAt + sessionTtlMs);
-      return { token, session: { partnerId, username, role: match.role } };
+      if (!verifyPassword(password, match.row)) {
+        recordFailedLogin('invalid_credentials');
+        return null;
+      }
+      const created = runTransaction(() => {
+        const current = accountFor(partnerId, username);
+        if (!current || current.row.disabled) return null;
+        const token = randomBytes(32).toString('base64url');
+        const tokenHash = createHash('sha256').update(token).digest('hex');
+        const createdAt = now();
+        insertSession.run(tokenHash, partnerId, username, current.role, createdAt, createdAt + sessionTtlMs);
+        audit.record({
+          actorRole: current.role,
+          actorPartnerId: partnerId,
+          actorUsername: username,
+          ip,
+          action: 'auth.login.succeeded',
+          targetType: 'account',
+          targetId: username,
+          partnerId,
+          details: { username, role: current.role },
+        });
+        return { token, session: { partnerId, username, role: current.role } };
+      });
+      if (!created) recordFailedLogin('account_disabled');
+      return created;
     },
     authenticateSession(token) {
       if (typeof token !== 'string' || !token) return null;
@@ -388,10 +469,27 @@ export function openShopManagement(db, { staffPassword, demoOwners = [], transac
       }
       return { partnerId: session.partner_id, username: session.username, role: session.role };
     },
-    logoutSession(token) {
+    logoutSession(token, { ip = null } = {}) {
       if (typeof token !== 'string' || !token) return false;
       const tokenHash = createHash('sha256').update(token).digest('hex');
-      return deleteSession.run(tokenHash).changes > 0;
+      return runTransaction(() => {
+        const session = selectSession.get(tokenHash);
+        if (!session) return false;
+        const deleted = deleteSession.run(tokenHash).changes > 0;
+        if (deleted) {
+          audit.record({
+            actorRole: session.role,
+            actorPartnerId: session.partner_id,
+            actorUsername: session.username,
+            ip,
+            action: 'auth.logout',
+            targetType: 'session',
+            partnerId: session.partner_id,
+            details: { role: session.role },
+          });
+        }
+        return deleted;
+      });
     },
     authenticateBasic(header) {
       const match = header?.match(/^Basic ([\w+/=]+)$/i);
@@ -444,6 +542,14 @@ export function openShopManagement(db, { staffPassword, demoOwners = [], transac
         const content = { ...copyForShop(shopId) };
         for (const key of fields) content[key] = input[key].trim();
         saveRenterCopy.run(shopId, JSON.stringify(content));
+        recordActorAudit(actor, {
+          action: 'shop.renter_copy_updated',
+          targetType: 'shop',
+          targetId: shopId,
+          partnerId: actor.partnerId,
+          shopId,
+          details: { fields },
+        });
         return content;
       });
     },
@@ -454,22 +560,41 @@ export function openShopManagement(db, { staffPassword, demoOwners = [], transac
       requireOwner(actor);
       const name = textField(input.name, 120);
       const id = randomUUID();
-      seedShop.run(id, actor.partnerId, name, shop.terms, JSON.stringify(defaultSettings));
-      return { id, name, canRefund: true };
+      return runTransaction(() => {
+        seedShop.run(id, actor.partnerId, name, shop.terms, JSON.stringify(defaultSettings));
+        recordActorAudit(actor, {
+          action: 'shop.created',
+          targetType: 'shop',
+          targetId: id,
+          partnerId: actor.partnerId,
+          shopId: id,
+          details: { name },
+        });
+        return { id, name, canRefund: true };
+      });
     },
     copyConfiguration(actor, shopId, { sourceShopId }) {
       requireOwner(actor);
       if (typeof sourceShopId !== 'string' || !sourceShopId) throw badSettings();
       return runTransaction(() => {
         accessible(actor, shopId);
-        const sourceSettings = settings(actor, sourceShopId);
+        const sourceSettings = applySettings(actor, sourceShopId);
         if (sourceShopId === shopId) throw new OperationError(400, 'Wybierz inny punkt źródłowy.');
 
         const configuration = Object.fromEntries(keys.map((key) => [key, sourceSettings[key]]));
-        settings(actor, shopId, configuration);
-        for (const { quantity, ...item } of inventory(sourceShopId)) {
+        applySettings(actor, shopId, configuration);
+        const sourceItems = inventory(sourceShopId);
+        for (const { quantity, ...item } of sourceItems) {
           upsertEquipment.run(shopId, item.id, JSON.stringify(item));
         }
+        recordActorAudit(actor, {
+          action: 'shop.configuration_copied',
+          targetType: 'shop',
+          targetId: shopId,
+          partnerId: actor.partnerId,
+          shopId,
+          details: { sourceShopId, itemCount: sourceItems.length },
+        });
         return { shopId, sourceShopId };
       });
     },
@@ -477,35 +602,68 @@ export function openShopManagement(db, { staffPassword, demoOwners = [], transac
     catalog(actor, shopId, input) {
       requireOwner(actor);
       accessible(actor, shopId);
-      const items = inventory(shopId);
-      if (input === undefined) return items;
-      if (input.id !== undefined) {
-        const current = items.find(({ id }) => id === input.id);
-        if (!current) throw missing();
-        if (current.kind !== input.kind) throw new OperationError(400, 'Nie można zmienić rodzaju zapisanego sprzętu.');
-      }
-      const item = equipmentItem(input, input.id ?? randomUUID());
-      upsertEquipment.run(shopId, item.id, JSON.stringify(item));
-      return item;
+      if (input === undefined) return inventory(shopId);
+      return runTransaction(() => {
+        const items = inventory(shopId);
+        const isUpdate = input.id !== undefined;
+        if (isUpdate) {
+          const current = items.find(({ id }) => id === input.id);
+          if (!current) throw missing();
+          if (current.kind !== input.kind) throw new OperationError(400, 'Nie można zmienić rodzaju zapisanego sprzętu.');
+        }
+        const item = equipmentItem(input, input.id ?? randomUUID());
+        upsertEquipment.run(shopId, item.id, JSON.stringify(item));
+        recordActorAudit(actor, {
+          action: isUpdate ? 'shop.catalog_item_updated' : 'shop.catalog_item_created',
+          targetType: 'catalog_item',
+          targetId: item.id,
+          partnerId: actor.partnerId,
+          shopId,
+          details: { itemId: item.id, name: item.name, kind: item.kind, created: !isUpdate },
+        });
+        return item;
+      });
     },
     stock(actor, shopId, input) {
       accessible(actor, shopId);
       if (input !== undefined) {
-        const { itemId, quantity } = input;
-        if (!inventory(shopId).some(({ id }) => id === itemId) || !Number.isInteger(quantity) || quantity < 0 || quantity > 1000) {
-          throw new OperationError(400, 'Podaj prawidłową ilość sprzętu od 0 do 1000.');
-        }
-        updateQuantity.run(shopId, itemId, quantity);
+        return runTransaction(() => {
+          const { itemId, quantity } = input;
+          const items = inventory(shopId);
+          const currentItem = items.find(({ id }) => id === itemId);
+          if (!currentItem || !Number.isInteger(quantity) || quantity < 0 || quantity > 1000) {
+            throw new OperationError(400, 'Podaj prawidłową ilość sprzętu od 0 do 1000.');
+          }
+          updateQuantity.run(shopId, itemId, quantity);
+          recordActorAudit(actor, {
+            action: 'shop.stock_updated',
+            targetType: 'shop_stock',
+            targetId: itemId,
+            partnerId: actor.partnerId,
+            shopId,
+            details: { itemId, quantity, previousQuantity: currentItem.quantity },
+          });
+          return inventory(shopId).map(({ id, name, kind, quantity }) => ({ id, name, kind, quantity }));
+        });
       }
       return inventory(shopId).map(({ id, name, kind, quantity }) => ({ id, name, kind, quantity }));
     },
     partner(actor, input) {
       requireOwner(actor);
-      const current = JSON.parse(selectPartner.get(actor.partnerId).seller);
-      if (input === undefined) return current;
-      const seller = validateSellerUpdate(current, input);
-      updatePartner.run(JSON.stringify(seller), actor.partnerId);
-      return seller;
+      if (input === undefined) return JSON.parse(selectPartner.get(actor.partnerId).seller);
+      return runTransaction(() => {
+        const current = JSON.parse(selectPartner.get(actor.partnerId).seller);
+        const seller = validateSellerUpdate(current, input);
+        updatePartner.run(JSON.stringify(seller), actor.partnerId);
+        recordActorAudit(actor, {
+          action: 'partner.seller_updated',
+          targetType: 'partner',
+          targetId: actor.partnerId,
+          partnerId: actor.partnerId,
+          details: { fields: Object.keys(input), legalName: seller.legalName, nip: seller.nip },
+        });
+        return seller;
+      });
     },
     members(actor) {
       requireOwner(actor);
@@ -529,6 +687,13 @@ export function openShopManagement(db, { staffPassword, demoOwners = [], transac
         }
         const { salt, passwordHash } = hashPassword(password);
         insertMember.run(actor.partnerId, username, salt, passwordHash, 0);
+        recordActorAudit(actor, {
+          action: 'staff_member.created',
+          targetType: 'staff_member',
+          targetId: username,
+          partnerId: actor.partnerId,
+          details: { username },
+        });
         return { username, disabled: false, assignments: [] };
       });
     },
@@ -536,6 +701,7 @@ export function openShopManagement(db, { staffPassword, demoOwners = [], transac
       requireOwner(actor);
       const { sessionsRevoked } = resetAccountPassword(
         selectMember, updateMemberPassword, missing, actor.partnerId, username, password,
+        { actor, action: 'staff_member.password_reset', targetType: 'staff_member' },
       );
       return { username, sessionsRevoked };
     },
@@ -543,6 +709,7 @@ export function openShopManagement(db, { staffPassword, demoOwners = [], transac
       requireOwner(actor);
       const result = setAccountDisabled(
         selectMember, updateMemberDisabled, missing, actor.partnerId, username, disabled,
+        { actor, disableAction: 'staff_member.disabled', enableAction: 'staff_member.enabled', targetType: 'staff_member' },
       );
       return { username, disabled: result.disabled, sessionsRevoked: result.sessionsRevoked };
     },
@@ -561,6 +728,14 @@ export function openShopManagement(db, { staffPassword, demoOwners = [], transac
         const current = existing ? JSON.parse(existing.seller) : { legalName: '', address: '', nip: '' };
         const seller = validateSellerUpdate(current, patch);
         upsertPartnerRow.run(partnerId, JSON.stringify(seller));
+        audit.record({
+          actorRole: 'operator',
+          action: 'partner.upserted',
+          targetType: 'partner',
+          targetId: partnerId,
+          partnerId,
+          details: { created: !existing, fields: Object.keys(patch), legalName: seller.legalName, nip: seller.nip },
+        });
         return { partnerId, seller };
       });
     },
@@ -579,6 +754,14 @@ export function openShopManagement(db, { staffPassword, demoOwners = [], transac
         }
         const { salt, passwordHash } = hashPassword(password);
         insertOwner.run(partnerId, username, salt, passwordHash, 0);
+        audit.record({
+          actorRole: 'operator',
+          action: 'owner.created',
+          targetType: 'owner',
+          targetId: username,
+          partnerId,
+          details: { username },
+        });
         return { partnerId, username, disabled: false };
       });
     },
@@ -590,6 +773,7 @@ export function openShopManagement(db, { staffPassword, demoOwners = [], transac
       return resetAccountPassword(
         selectOwner, updateOwnerPassword, () => new OperationError(404, 'Nie znaleziono konta właściciela.'),
         partnerId, username, password,
+        { actor: { role: 'operator' }, action: 'owner.password_reset', targetType: 'owner' },
       );
     },
     setOwnerDisabled({ partnerId, username, disabled }) {
@@ -600,6 +784,7 @@ export function openShopManagement(db, { staffPassword, demoOwners = [], transac
       return setAccountDisabled(
         selectOwner, updateOwnerDisabled, () => new OperationError(404, 'Nie znaleziono konta właściciela.'),
         partnerId, username, disabled,
+        { actor: { role: 'operator' }, disableAction: 'owner.disabled', enableAction: 'owner.enabled', targetType: 'owner' },
       );
     },
     listPartners({ partnerId } = {}) {
@@ -617,13 +802,32 @@ export function openShopManagement(db, { staffPassword, demoOwners = [], transac
     },
     assignment(actor, username, { shopId, canRefund, assigned = true }) {
       requireOwner(actor);
-      const member = selectMember.get(actor.partnerId, username);
-      if (!member || typeof shopId !== 'string') throw missing();
-      accessible(actor, shopId);
+      if (typeof shopId !== 'string') throw missing();
       if (typeof canRefund !== 'boolean' || typeof assigned !== 'boolean') throw badSettings();
-      if (assigned) upsertAssignment.run(actor.partnerId, username, shopId, Number(canRefund));
-      else deleteAssignment.run(actor.partnerId, username, shopId);
-      return { shopId, canRefund: assigned && canRefund, assigned };
+      return runTransaction(() => {
+        const member = selectMember.get(actor.partnerId, username);
+        if (!member) throw missing();
+        accessible(actor, shopId);
+        const previous = selectAssignment.get(actor.partnerId, username, shopId);
+        if (assigned) upsertAssignment.run(actor.partnerId, username, shopId, Number(canRefund));
+        else deleteAssignment.run(actor.partnerId, username, shopId);
+        recordActorAudit(actor, {
+          action: 'staff_member.assignment_updated',
+          targetType: 'staff_member',
+          targetId: username,
+          partnerId: actor.partnerId,
+          shopId,
+          details: {
+            username,
+            shopId,
+            assigned,
+            canRefund: assigned && canRefund,
+            previousAssigned: Boolean(previous),
+            ...(previous && { previousCanRefund: Boolean(previous.can_refund) }),
+          },
+        });
+        return { shopId, canRefund: assigned && canRefund, assigned };
+      });
     },
   };
 }

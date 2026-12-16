@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { openAuditLog } from './audit-log.js';
 import { OperationError } from './operation-error.js';
 
 const modes = new Set(['inline', 'popup', 'hosted']);
@@ -23,7 +24,19 @@ function brandingValues({ logoUrl, accentColor, backgroundColor }) {
   return { logoUrl, accentColor, backgroundColor };
 }
 
-export function openWidgets(db) {
+export function openWidgets(db, { transaction, auditLog } = {}) {
+  const audit = auditLog ?? openAuditLog(db);
+  const runTransaction = transaction ?? ((operation) => {
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const result = operation();
+      db.exec('COMMIT');
+      return result;
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+  });
   db.exec(`
     CREATE TABLE IF NOT EXISTS widget_branding (
       partner_id TEXT PRIMARY KEY REFERENCES partners(id),
@@ -78,8 +91,25 @@ export function openWidgets(db) {
       owner(actor);
       if (input === undefined) return readBrand(actor.partnerId);
       const value = brandingValues(input);
-      saveBrand.run(actor.partnerId, JSON.stringify(value));
-      return value;
+      return runTransaction(() => {
+        saveBrand.run(actor.partnerId, JSON.stringify(value));
+        audit.record({
+          actorRole: actor.role,
+          actorPartnerId: actor.partnerId,
+          actorUsername: actor.username,
+          ip: actor.ip ?? null,
+          action: 'widget.branding_updated',
+          targetType: 'widget_branding',
+          targetId: actor.partnerId,
+          partnerId: actor.partnerId,
+          details: {
+            accentColor: value.accentColor,
+            backgroundColor: value.backgroundColor,
+            hasLogoUrl: Boolean(value.logoUrl),
+          },
+        });
+        return value;
+      });
     },
     list(actor) {
       owner(actor);
@@ -90,10 +120,24 @@ export function openWidgets(db) {
       if (typeof name !== 'string' || !name.trim() || name.trim().length > 120 || !modes.has(delivery)) {
         throw new OperationError(400, 'Podaj nazwę i sposób udostępnienia widżetu.');
       }
-      if (shopId !== null && !listShops.all(actor.partnerId).some(({ id }) => id === shopId)) throw missing();
-      const widget = { id: randomUUID(), name: name.trim(), delivery, shopId };
-      insertWidget.run(widget.id, actor.partnerId, widget.name, delivery, shopId);
-      return widget;
+      return runTransaction(() => {
+        if (shopId !== null && !listShops.all(actor.partnerId).some(({ id }) => id === shopId)) throw missing();
+        const widget = { id: randomUUID(), name: name.trim(), delivery, shopId };
+        insertWidget.run(widget.id, actor.partnerId, widget.name, delivery, shopId);
+        audit.record({
+          actorRole: actor.role,
+          actorPartnerId: actor.partnerId,
+          actorUsername: actor.username,
+          ip: actor.ip ?? null,
+          action: 'widget.created',
+          targetType: 'widget',
+          targetId: widget.id,
+          partnerId: actor.partnerId,
+          shopId: widget.shopId,
+          details: { name: widget.name, delivery: widget.delivery, shopId: widget.shopId },
+        });
+        return widget;
+      });
     },
     configuration,
     published,

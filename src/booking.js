@@ -1,6 +1,7 @@
 import { openEmailOutbox } from './email-delivery.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
+import { openAuditLog, safeAuditIdentifier } from './audit-log.js';
 import { bookingCalendar } from './booking-calendar.js';
 import { sameItems, selectionItems, stockForPeriod } from './cart.js';
 import { pricingForPickup } from './pricing.js';
@@ -166,11 +167,12 @@ export function openBooking({
   }, deliverable: (key, delivery) => !(delivery?.provider === 'resend' && isDemoEmailKey(key)),
   firstAttempt: (key, time) => key.startsWith('checkout-resume/')
     ? resumes.armExpiry(key.slice('checkout-resume/'.length), time) : null });
-  const management = openShopManagement(db, { staffPassword, demoOwners, transaction, now });
+  const auditLog = openAuditLog(db, { now });
+  const management = openShopManagement(db, { staffPassword, demoOwners, transaction, now, auditLog });
   const refunds = openRefunds(db);
   const amendments = openBookingAmendments(db, refunds);
   const simulator = createPaymentSimulator(db, refunds);
-  const policies = openCancellationPolicies(db, management);
+  const policies = openCancellationPolicies(db, management, auditLog);
   const assisted = openStaffAssisted(db, management);
   const shopPartner = db.prepare('SELECT partner_id FROM shops WHERE id = ?');
   const checkoutPartner = db.prepare('SELECT s.partner_id FROM checkouts c JOIN shops s ON s.id = c.shop_id WHERE c.id = ?');
@@ -180,21 +182,22 @@ export function openBooking({
   const isDemoShop = (shopId) => shopPartner.get(shopId)?.partner_id === 'demo';
   const usesSimulatorForShop = (shopId) => allowPartnerSimulator || isDemoShop(shopId);
   const shouldEnqueueForShop = (shopId) => !(emailDelivery?.provider === 'resend' && isDemoShop(shopId));
-  function isDemoEmailKey(key) {
+  function emailKeyPartnerId(key) {
     if (key.startsWith('booking-confirmation/')) {
-      return bookingPartner.get(key.slice('booking-confirmation/'.length))?.partner_id === 'demo';
+      return bookingPartner.get(key.slice('booking-confirmation/'.length))?.partner_id ?? null;
     }
     if (key.startsWith('checkout-resume/')) {
-      return checkoutPartner.get(key.slice('checkout-resume/'.length))?.partner_id === 'demo';
+      return checkoutPartner.get(key.slice('checkout-resume/'.length))?.partner_id ?? null;
     }
     if (key.startsWith('staff-payment-link/')) {
-      return checkoutPartner.get(key.slice('staff-payment-link/'.length))?.partner_id === 'demo';
+      return checkoutPartner.get(key.slice('staff-payment-link/'.length))?.partner_id ?? null;
     }
     if (key.startsWith('full-refund/')) {
-      return paymentPartner.get(key.slice('full-refund/'.length))?.partner_id === 'demo';
+      return paymentPartner.get(key.slice('full-refund/'.length))?.partner_id ?? null;
     }
-    return false;
+    return null;
   }
+  const isDemoEmailKey = (key) => emailKeyPartnerId(key) === 'demo';
   function requireSimulatorPayment(id) {
     const payment = simulator.get(id);
     if (!allowPartnerSimulator && paymentPartner.get(id)?.partner_id !== 'demo') {
@@ -368,7 +371,7 @@ export function openBooking({
   const insertCart = db.prepare('INSERT INTO checkout_carts (checkout_id, items) VALUES (?, ?)');
   const recordHeights = db.prepare('UPDATE checkout_carts SET rider_heights = ? WHERE checkout_id = ?');
   const cancellations = openBookingCancellations(db, {
-    policies, refunds, simulator, management, now, languageOf,
+    policies, refunds, simulator, management, now, languageOf, auditLog,
     itemsForBooking: (row) => savedItems(amendedBooking({ ...selectCheckout.get(row.id), ...row })),
     allocationForBooking: (row) => {
       const substitution = selectSubstitution.get(row.booking_id);
@@ -866,7 +869,25 @@ export function openBooking({
           type: 'pickup-removal', removedItems: draft.removedItems, charges: draft.charges,
           ...(draft.releasedItems && { releasedItems: draft.releasedItems }),
         };
-        return amendments.approve(row, actor, time, revision, request, state, result, simulator.get(row.payment_id), draft.amount);
+        const approved = amendments.approve(row, actor, time, revision, request, state, result, simulator.get(row.payment_id), draft.amount);
+        auditLog.record({
+          actorRole: actor.role,
+          actorPartnerId: actor.partnerId,
+          actorUsername: actor.username,
+          ip: actor.ip ?? null,
+          action: 'booking.pickup_amendment_approved',
+          targetType: 'booking',
+          targetId: id,
+          partnerId: actor.partnerId,
+          shopId,
+          details: {
+            amendmentId: approved.id,
+            revision: approved.revision,
+            refundAmount: draft.amount,
+            removedItems: draft.removedItems.map(({ itemId, quantity }) => ({ itemId, quantity })),
+          },
+        });
+        return approved;
       });
     },
     previewBookingChange(actor, shopId, id, input) {
@@ -900,7 +921,20 @@ export function openBooking({
         const state = { items, pickupAt, returnAt, riderHeights: heights };
         clearSubstitution.run(id);
         clearAllocationSources.run(id);
-        return amendments.approve(row, actor, time, revision, request, state, { type: 'booking-change', pickupAt, returnAt, items });
+        const approved = amendments.approve(row, actor, time, revision, request, state, { type: 'booking-change', pickupAt, returnAt, items });
+        auditLog.record({
+          actorRole: actor.role,
+          actorPartnerId: actor.partnerId,
+          actorUsername: actor.username,
+          ip: actor.ip ?? null,
+          action: 'booking.change_approved',
+          targetType: 'booking',
+          targetId: id,
+          partnerId: actor.partnerId,
+          shopId,
+          details: { amendmentId: approved.id, revision: approved.revision, pickupAt, returnAt },
+        });
+        return approved;
       });
     },
     simulateRefundResolution(id, input) {
@@ -912,7 +946,7 @@ export function openBooking({
         return refund;
       });
     },
-    widgets: openWidgets(db),
+    widgets: openWidgets(db, { transaction, auditLog }),
     staffOffer(actor, shopId, pickupAt, replacingId) {
       management.accessible(actor, shopId);
       if (replacingId) requireReplaceable(staffPaymentLink(shopId, replacingId).row);
@@ -1136,7 +1170,39 @@ export function openBooking({
     },
     flushEmail: () => { transaction(() => flushResumes(now())); return emailOutbox.flush(); },
     reviewEmailAttempts: () => emailOutbox.review(),
-    acceptEmailAttempt: (id, evidence) => emailOutbox.accept(id, evidence),
+    acceptEmailAttempt: (id, evidence, { ip = null } = {}) => transaction(() => {
+      if (!emailOutbox.accept(id, evidence)) return false;
+      auditLog.record({
+        actorRole: 'operator',
+        ip,
+        action: 'operator.email_attempt_accepted',
+        targetType: 'email_attempt',
+        targetId: id,
+        partnerId: emailKeyPartnerId(id),
+        details: { evidence },
+      });
+      return true;
+    }),
+    queryAuditLog: (filters) => auditLog.query(filters),
+    auditLoginRateLimited({ partnerId, username, ip = null, ipLimited, accountLimited, retryAfterSeconds }) {
+      const safePartnerId = safeAuditIdentifier(partnerId);
+      const safeUsername = safeAuditIdentifier(username);
+      auditLog.record({
+        actorRole: 'anonymous',
+        ip,
+        action: 'auth.login.rate_limited',
+        targetType: 'account',
+        targetId: safeUsername,
+        partnerId: safePartnerId,
+        details: {
+          ...(safePartnerId && { partnerId: safePartnerId }),
+          ...(safeUsername && { username: safeUsername }),
+          ipLimited,
+          accountLimited,
+          retryAfterSeconds,
+        },
+      });
+    },
     confirmation(id) {
       const message = selectMessage.get(id);
       if (!message) throw new OperationError(404, 'Brak potwierdzenia rezerwacji.');
