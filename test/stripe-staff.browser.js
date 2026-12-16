@@ -26,7 +26,9 @@ test('Link obsługi zachowuje termin i potwierdzona wpłata Stripe zajmuje sprz�
   await renter.goto(app.origin + await link.getAttribute('href'));
   await renter.getByText('Rower turystyczny × 1').waitFor();
   await renter.getByText('40,00 PLN').first().waitFor();
-  await renter.getByText('Sprzedawca', { exact: true }).waitFor();
+  assert.equal(await renter.locator('#seller-name').textContent(), 'Rowerowy Punkt Testowy sp. z o.o.');
+  assert.equal(await renter.locator('#seller-nip').textContent(), 'NIP 0000000000');
+  assert.match(await renter.locator('#terms').textContent(), /Przedpłata obejmuje cały najem/);
   const deadline = renter.locator('#hold-deadline');
   assert.equal(await deadline.getAttribute('datetime'), '2027-01-15T13:18:00.000Z');
   await renter.reload();
