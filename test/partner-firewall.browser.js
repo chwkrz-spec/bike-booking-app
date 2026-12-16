@@ -1,12 +1,57 @@
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { createServer } from 'node:net';
 import { test } from 'node:test';
 import { chromium } from 'playwright';
 import { createEmailSimulator } from '../src/email-delivery.js';
-import { startTestApp } from './support.js';
+import { createApp } from '../src/server.js';
 
 const demoOwners = [{ username: 'partner-owner', password: 'partner-password', partnerId: 'partner-one' }];
 const partnerAuth = { Authorization: 'Basic ' + Buffer.from('partner-owner:partner-password').toString('base64') };
 const post = (app, path, body = {}, headers) => app.request(path, { method: 'POST', body, headers });
+
+async function freePort() {
+  const probe = createServer();
+  probe.listen(0, '127.0.0.1');
+  await once(probe, 'listening');
+  const { port } = probe.address();
+  await new Promise((resolve) => probe.close(resolve));
+  return port;
+}
+
+async function startBrowserPartnerApp(t, options = {}) {
+  let now = Date.parse('2027-01-15T13:03:00.000Z');
+  const port = await freePort();
+  const origin = `http://127.0.0.1:${port}`;
+  const server = createApp({
+    now: () => now,
+    databasePath: ':memory:',
+    staffPassword: 'showcase-credentials',
+    allowBasicAuth: true,
+    publicOrigin: origin,
+    demoOwners,
+    ...options,
+  });
+  server.listen(port, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise((resolve) => {
+    server.close(resolve);
+    server.closeAllConnections();
+  }));
+  return {
+    origin,
+    flushEmail: () => server.flushEmail(),
+    advance(minutes) { now += minutes * 60_000; },
+    async request(path, { body, headers, ...init } = {}) {
+      const response = await fetch(origin + path, {
+        ...init,
+        headers: { ...(body && { 'Content-Type': 'application/json' }), ...headers },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+      return { status: response.status, body: await response.json() };
+    },
+  };
+}
 
 async function createPartnerShop(app) {
   const shop = await post(app, '/api/staff/shops', { name: 'Punkt Realny' }, partnerAuth);
@@ -20,10 +65,8 @@ async function createPartnerShop(app) {
 test('Widżet prawdziwego Partnera ukrywa kontrolki symulatora i realizuje wznowienie oraz anulowanie z e-maila', async (t) => {
   const delivery = createEmailSimulator();
   const settled = new Set();
-  const app = await startTestApp(t, {
-    demoOwners,
+  const app = await startBrowserPartnerApp(t, {
     emailDelivery: delivery,
-    publicOrigin: 'https://rental.example.com',
     verifyPayment: (paymentId) => settled.has(paymentId),
   });
   const shop = await createPartnerShop(app);
@@ -59,7 +102,7 @@ test('Widżet prawdziwego Partnera ukrywa kontrolki symulatora i realizuje wznow
 
   await app.flushEmail();
   assert.equal(delivery.accepted.length, 1);
-  const resumeToken = delivery.accepted[0].text.match(/https:\/\/rental\.example\.com\/checkout-resume\/([A-Za-z0-9_-]{43})/)?.[1];
+  const resumeToken = delivery.accepted[0].text.match(/\/checkout-resume\/([A-Za-z0-9_-]{43})/)?.[1];
   assert.ok(resumeToken);
 
   const resumed = await browser.newPage({ locale: 'pl-PL' });
@@ -87,7 +130,7 @@ test('Widżet prawdziwego Partnera ukrywa kontrolki symulatora i realizuje wznow
 
   await app.flushEmail();
   assert.equal(delivery.accepted.length, 2);
-  const bookingToken = delivery.accepted[1].text.match(/https:\/\/rental\.example\.com\/booking\/([A-Za-z0-9_-]{43})/)?.[1];
+  const bookingToken = delivery.accepted[1].text.match(/\/booking\/([A-Za-z0-9_-]{43})/)?.[1];
   assert.ok(bookingToken);
 
   const bookingPage = await browser.newPage({ locale: 'pl-PL' });
@@ -100,10 +143,8 @@ test('Widżet prawdziwego Partnera ukrywa kontrolki symulatora i realizuje wznow
 test('Panel /staff i /staff-checkout dla prawdziwego Partnera działają bez symulatora przez token z e-maila', async (t) => {
   const delivery = createEmailSimulator();
   const settled = new Set();
-  const app = await startTestApp(t, {
-    demoOwners,
+  const app = await startBrowserPartnerApp(t, {
     emailDelivery: delivery,
-    publicOrigin: 'https://rental.example.com',
     verifyPayment: (paymentId) => settled.has(paymentId),
   });
   await createPartnerShop(app);
@@ -127,7 +168,7 @@ test('Panel /staff i /staff-checkout dla prawdziwego Partnera działają bez sym
 
   await app.flushEmail();
   assert.equal(delivery.accepted.length, 1);
-  const staffToken = delivery.accepted[0].text.match(/https:\/\/rental\.example\.com\/staff-checkout\/([A-Za-z0-9_-]{43})/)?.[1];
+  const staffToken = delivery.accepted[0].text.match(/\/staff-checkout\/([A-Za-z0-9_-]{43})/)?.[1];
   assert.ok(staffToken);
 
   const renter = await browser.newPage();
