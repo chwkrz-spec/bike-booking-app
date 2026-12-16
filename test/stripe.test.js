@@ -2,6 +2,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { test } from 'node:test';
+import { DatabaseSync } from 'node:sqlite';
 import assert from 'node:assert/strict';
 import { createHmac, randomUUID } from 'node:crypto';
 import { staffAuthorization, startTestApp } from './support.js';
@@ -35,7 +36,7 @@ async function fixture(t, assisted = false, databasePath) {
       return Response.json(session);
     },
   };
-  const app = await startTestApp(t, { stripe, date, ...(databasePath && { databasePath }) });
+  const app = await startTestApp(t, { stripe, date, allowSimulatedRefunds: true, ...(databasePath && { databasePath }) });
   const shop = '/api/staff/shops/warszawa-demo';
   await post(app, shop + '/catalog', { id: 'rower-turystyczny', kind: 'bike', name: 'Rower turystyczny',
     hourlyRate: 10000, dayRate: null, fullDayRate: null }, staff);
@@ -70,7 +71,12 @@ test('Stripe weryfikuje wpłatę 100 PLN i rozlicza zwrot 40 PLN raz', async t =
   const params = calls[0].body;
   assert.equal(params.get('payment_method_types[1]'), 'blik');
   assert.equal(params.get('payment_intent_data[application_fee_amount]'), '500');
-  assert.equal((await post(app, '/api/simulator/payments/' + id + '/complete', {})).status, 404);
+  const simulator = '/api/simulator/payments/' + id;
+  assert.equal((await app.request(simulator)).status, 404);
+  for (const action of ['pay', 'complete', 'refund']) {
+    assert.equal((await post(app, simulator + '/' + action, {})).status, 404);
+  }
+  assert.equal((await post(app, '/api/payment-notifications', { paymentId: id })).status, 404);
   assert.equal((await notify({}, account, 'invalid')).status, 400);
   assert.equal((await notify({}, 'acct_other')).status, 400);
   assert.equal((await notify({ amount_total: 1 })).status, 400);
@@ -78,6 +84,7 @@ test('Stripe weryfikuje wpłatę 100 PLN i rozlicza zwrot 40 PLN raz', async t =
   assert.equal((await app.request(path)).body.status, 'payment');
   assert.equal((await notify()).status, 200);
   assert.equal((await notify()).status, 200);
+  assert.equal((await post(app, simulator + '/refund', {})).status, 404);
   const { body: bookings } = await app.request('/api/staff/bookings', { headers: staff });
   assert.equal(bookings.length, 1);
   const message = (await app.request(path + '/confirmation')).body;
@@ -129,4 +136,58 @@ test('Po utracie odpowiedzi i zmianie operatora zwrot wraca do Stripe z tym samy
   assert.equal(calls[1].headers['Idempotency-Key'], calls[2].headers['Idempotency-Key']);
   assert.equal((await next.request(manage)).body.refundStatus, 'completed');
   t.after(() => rm(directory, { recursive: true, force: true }));
+});
+
+test('Płatność zapisana w starszej bazie symulatora nadal obsługuje potwierdzenie i zwrot po włączeniu Stripe', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'legacy-simulator-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const databasePath = join(directory, 'test.sqlite');
+  const before = await startTestApp(t, { databasePath, date });
+  const selection = before.selection((await before.request('/api/offer')).body);
+  const hold = await post(before, '/api/checkouts', selection);
+  assert.equal(hold.status, 201);
+  const path = '/api/checkouts/' + hold.body.id;
+  const payment = await post(before, path + '/payment', {
+    email: 'legacy-renter@example.test', phone: '+48 500 123 456',
+    acceptedTerms: true, riderHeights: [176],
+  });
+  assert.equal(payment.status, 200);
+  assert.match(payment.body.paymentUrl, /^\/payment-simulator\//);
+  const id = payment.body.paymentUrl.split('/').at(-1);
+  assert.equal((await post(before, '/api/simulator/payments/' + id + '/pay', {})).body.status, 'paid');
+  await new Promise(resolve => before.server.close(resolve));
+
+  // Restore the payments table shape used before Stripe Connect (d62246f).
+  const db = new DatabaseSync(databasePath);
+  try {
+    db.exec(`
+      DROP INDEX unique_intent;
+      DROP INDEX unique_session;
+      ALTER TABLE payments DROP COLUMN provider;
+      ALTER TABLE payments DROP COLUMN account;
+      ALTER TABLE payments DROP COLUMN session_id;
+      ALTER TABLE payments DROP COLUMN session_url;
+      ALTER TABLE payments DROP COLUMN intent;
+      ALTER TABLE payments DROP COLUMN paid_at;
+      ALTER TABLE payments DROP COLUMN blik;
+      ALTER TABLE payments DROP COLUMN session_closed;
+    `);
+  } finally {
+    db.close();
+  }
+
+  let stripeCalls = 0;
+  const after = await startTestApp(t, { databasePath, date, stripe: {
+    active: true, account, key: 'sk_test_fixture', secret,
+    async transport() { stripeCalls++; throw new Error('Unexpected Stripe call'); },
+  } });
+  assert.equal((await after.request(path)).body.paymentUrl, payment.body.paymentUrl);
+  const confirmation = await post(after, '/api/payment-notifications', { paymentId: id });
+  assert.equal(confirmation.body.status, 'confirmed');
+  const message = (await after.request(path + '/confirmation')).body;
+  const manage = '/api' + message.bookingUrl.replace('/booking/', '/bookings/');
+  const cancellation = await post(after, manage + '/cancel', {});
+  assert.equal(cancellation.status, 200);
+  assert.equal(cancellation.body.refundStatus, 'completed');
+  assert.equal(stripeCalls, 0);
 });
