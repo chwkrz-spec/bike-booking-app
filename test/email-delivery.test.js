@@ -217,19 +217,27 @@ test('zweryfikowany nadawca wysyła potwierdzenie na adres osoby wynajmującej',
     requests.push({ url, options });
     return { ok: true, json: async () => ({ id: 'accepted-1' }) };
   } });
-  const app = await startTestApp(t, { emailDelivery: delivery, publicOrigin: 'https://rental.example.com' });
-  const offer = (await app.request('/api/offer')).body;
+  const partnerAuth = 'Basic ' + Buffer.from('partner-owner:partner-password').toString('base64');
+  const app = await startTestApp(t, {
+    emailDelivery: delivery,
+    publicOrigin: 'https://rental.example.com',
+    demoOwners: [{ username: 'partner-owner', password: 'partner-password', partnerId: 'partner-1' }],
+    verifyPayment: () => true,
+  });
+  const shop = (await app.request('/api/staff/shops', { method: 'POST', headers: { Authorization: partnerAuth }, body: { name: 'Punkt Partnera' } })).body;
+  await app.request(`/api/staff/shops/${shop.id}/stock`, { method: 'POST', headers: { Authorization: partnerAuth }, body: { itemId: 'rower-turystyczny', quantity: 1 } });
+  const offer = (await app.request(`/api/offer?shopId=${shop.id}`)).body;
   const hold = (await app.request('/api/checkouts', { method: 'POST', body: app.selection(offer) })).body;
   const checkout = (await app.request(`/api/checkouts/${hold.id}/payment`, { method: 'POST', body: { email: 'renter@example.test', phone: '+48 500 123 456', riderHeight: 176, acceptedTerms: true } })).body;
-  const paymentId = checkout.paymentUrl.split('/').at(-1);
-  await app.request(`/api/simulator/payments/${paymentId}/pay`, { method: 'POST', body: {} });
-  await app.request('/api/payment-notifications', { method: 'POST', body: { paymentId } });
+  assert.equal(checkout.paymentUrl, undefined);
+  assert.ok(checkout.paymentId);
+  await app.request('/api/payment-notifications', { method: 'POST', body: { paymentId: checkout.paymentId } });
   await app.flushEmail();
   assert.equal(requests.length, 1);
   const body = JSON.parse(requests[0].options.body);
   assert.equal(body.from, 'bookings@example.com');
   assert.deepEqual(body.to, ['renter@example.test']);
-  assert.match(body.text, /https:\/\/rental\.example\.com\/booking\//);
+  assert.match(body.text, /https:\/\/rental\.example\.com\/booking\/[A-Za-z0-9_-]{43}/);
 });
 
 test('konfiguracja nadawcy i adresu publicznego odrzuca niebezpieczne wartości', async () => {
@@ -255,21 +263,67 @@ test('ponowienie zachowuje nadawcę i link mimo zmiany konfiguracji', async (t) 
   const databasePath = join(directory, 'booking.sqlite');
   const requests = [];
   const fetchImpl = async (_, options) => { requests.push(options); return { ok: true, json: async () => ({ id: 'one' }) }; };
+  const partnerAuth = 'Basic ' + Buffer.from('partner-owner:partner-password').toString('base64');
+  const demoOwners = [{ username: 'partner-owner', password: 'partner-password', partnerId: 'partner-1' }];
   const first = createResendDelivery({ apiKey: 'test', account: 'pilot', sender: 'first@example.com', fetchImpl, loseFirstResponse: true });
-  const app = await startTestApp(t, { databasePath, emailDelivery: first, publicOrigin: 'https://first.example.com' });
-  const offer = (await app.request('/api/offer')).body;
+  const app = await startTestApp(t, { databasePath, emailDelivery: first, publicOrigin: 'https://first.example.com', demoOwners, verifyPayment: () => true });
+  const shop = (await app.request('/api/staff/shops', { method: 'POST', headers: { Authorization: partnerAuth }, body: { name: 'Punkt Partnera' } })).body;
+  await app.request(`/api/staff/shops/${shop.id}/stock`, { method: 'POST', headers: { Authorization: partnerAuth }, body: { itemId: 'rower-turystyczny', quantity: 1 } });
+  const offer = (await app.request(`/api/offer?shopId=${shop.id}`)).body;
   const hold = (await app.request('/api/checkouts', { method: 'POST', body: app.selection(offer) })).body;
   const checkout = (await app.request(`/api/checkouts/${hold.id}/payment`, { method: 'POST', body: { email: 'renter@example.test', phone: '+48 500 123 456', riderHeight: 176, acceptedTerms: true } })).body;
-  const paymentId = checkout.paymentUrl.split('/').at(-1);
-  await app.request(`/api/simulator/payments/${paymentId}/pay`, { method: 'POST', body: {} });
-  await app.request('/api/payment-notifications', { method: 'POST', body: { paymentId } });
+  await app.request('/api/payment-notifications', { method: 'POST', body: { paymentId: checkout.paymentId } });
   await app.flushEmail();
   const second = createResendDelivery({ apiKey: 'test', account: 'pilot', sender: 'second@example.com', fetchImpl });
-  const reopened = await startTestApp(t, { databasePath, emailDelivery: second, publicOrigin: 'https://second.example.com' });
+  const reopened = await startTestApp(t, { databasePath, emailDelivery: second, publicOrigin: 'https://second.example.com', demoOwners, verifyPayment: () => true });
   await reopened.flushEmail();
   assert.equal(requests.length, 2);
   assert.equal(requests[0].body, requests[1].body);
   assert.equal(requests[0].headers['Idempotency-Key'], requests[1].headers['Idempotency-Key']);
+});
+
+test('wiadomości wygenerowane dla demo nigdy nie trafiają do Resend', async (t) => {
+  const { createResendDelivery } = await import('../src/email-delivery.js');
+  const { staffAuthorization } = await import('./support.js');
+  const requests = [];
+  const delivery = createResendDelivery({
+    apiKey: 'test',
+    account: 'pilot',
+    sender: 'bookings@example.com',
+    fetchImpl: async (url, options) => {
+      requests.push({ url, options });
+      return { ok: true, json: async () => ({ id: 'should-not-send' }) };
+    },
+  });
+  const app = await startTestApp(t, { emailDelivery: delivery, publicOrigin: 'https://rental.example.com' });
+  const offer = (await app.request('/api/offer')).body;
+  const hold = (await app.request('/api/checkouts', { method: 'POST', body: app.selection(offer) })).body;
+  const checkout = (await app.request(`/api/checkouts/${hold.id}/payment`, {
+    method: 'POST',
+    body: { email: 'renter@example.test', phone: '+48 500 123 456', riderHeight: 176, acceptedTerms: true, requestResumeLink: true },
+  })).body;
+  const paymentId = checkout.paymentUrl.split('/').at(-1);
+  await app.request(`/api/simulator/payments/${paymentId}/pay`, { method: 'POST', body: {} });
+  await app.request('/api/payment-notifications', { method: 'POST', body: { paymentId } });
+
+  const hold2 = (await app.request('/api/checkouts', {
+    method: 'POST',
+    body: { shopId: offer.shop.id, categoryId: offer.category.id, slotId: offer.slots[1].id, returnAt: offer.slots[1].returnAt },
+  })).body;
+  await app.request(`/api/checkouts/${hold2.id}/payment`, {
+    method: 'POST',
+    body: { email: 'resume@example.test', phone: '+48 500 123 456', riderHeight: 176, acceptedTerms: true, requestResumeLink: true },
+  });
+  app.advance(15);
+
+  await app.request(`/api/staff/shops/${offer.shop.id}/payment-links`, {
+    method: 'POST',
+    headers: { Authorization: staffAuthorization },
+    body: { shopId: offer.shop.id, categoryId: offer.category.id, slotId: offer.slots[2].id, email: 'staff@example.test' },
+  });
+
+  await app.flushEmail();
+  assert.equal(requests.length, 0);
 });
 
 test('nieznany wynik pozostaje do wyjaśnienia po późniejszym błędzie dostawcy', async (t) => {

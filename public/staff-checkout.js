@@ -1,7 +1,7 @@
 import { formatAmount, formatSlot, get, request, startCountdown } from './common.js';
 import { setRenterLanguage, showRenterError as showError, t } from './renter-language.js';
 
-const id = window.location.pathname.split('/').at(-1);
+const token = window.location.pathname.split('/').at(-1);
 const form = get('staff-renter-details');
 const paymentLink = get('payment-link');
 const bookingLink = get('booking-link');
@@ -27,7 +27,7 @@ function showHeights(items) {
 }
 
 async function load() {
-  const checkout = await request('/api/staff-checkout/' + id);
+  const checkout = await request('/api/staff-checkout/' + token);
   const { shop, status, items, total, currency, language } = checkout;
   setRenterLanguage(language);
   const statuses = {
@@ -56,7 +56,9 @@ async function load() {
   get('checkout-summary').hidden = false;
   get('checkout-status').textContent = checkout.reason ?? statuses[status] ?? '';
   form.hidden = status !== 'held';
-  paymentLink.hidden = status !== 'payment';
+  const hasPaymentUrl = Boolean(checkout.paymentUrl);
+  paymentLink.hidden = status !== 'payment' || !hasPaymentUrl;
+  bookingLink.hidden = true;
   stopCountdown();
   const active = status === 'held' || status === 'payment';
   get('checkout-deadline').hidden = !active;
@@ -67,11 +69,29 @@ async function load() {
     form.elements.acceptedTerms.checked = false;
     showHeights(items);
   }
-  if (status === 'payment') paymentLink.href = checkout.paymentUrl;
+  if (status === 'payment') {
+    if (hasPaymentUrl) paymentLink.href = checkout.paymentUrl;
+    else {
+      paymentLink.removeAttribute('href');
+      get('checkout-status').textContent = t(
+        'Płatność została rozpoczęta i oczekuje na potwierdzenie.',
+        'Payment has started and is awaiting confirmation.',
+      );
+    }
+  }
   if (['confirmed', 'cancelled', 'no_show'].includes(status)) {
-    const { bookingUrl } = await request('/api/checkouts/' + id + '/confirmation');
-    bookingLink.href = bookingUrl;
-    bookingLink.hidden = false;
+    const message = await request('/api/checkouts/' + checkout.id + '/confirmation');
+    if (message.bookingUrl) {
+      bookingLink.href = message.bookingUrl;
+      bookingLink.hidden = false;
+    } else {
+      bookingLink.removeAttribute('href');
+      bookingLink.hidden = true;
+      get('checkout-status').textContent = (statuses[status] ?? '') + ' ' + t(
+        'Prywatny link do szczegółów rezerwacji został wysłany na adres ',
+        'A private link with booking details has been sent to ',
+      ) + message.to + '.';
+    }
   }
 }
 
@@ -82,10 +102,10 @@ form.addEventListener('submit', async (event) => {
   get('error').hidden = true;
   try {
     const riderHeights = Array.from(get('rider-heights').querySelectorAll('input'), (input) => input.valueAsNumber);
-    const checkout = await request('/api/checkouts/' + id + '/payment', {
+    const checkout = await request('/api/staff-checkout/' + token + '/payment', {
       riderHeights, termsVersion, acceptedTerms: form.elements.acceptedTerms.checked,
     });
-    if (checkout.status === 'payment') window.location.assign(checkout.paymentUrl);
+    if (checkout.status === 'payment' && checkout.paymentUrl) window.location.assign(checkout.paymentUrl);
     else await load();
   } catch (error) {
     if (error.status === 409) await load().catch(showError);
