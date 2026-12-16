@@ -395,7 +395,8 @@ export function openBooking({ databasePath, now, staffPassword, demoOwners, emai
     const { language } = summary;
     const draft = JSON.parse(session.draft);
     const view = { checkout: summary, draft, shop: renterShop(shop, language) };
-    if (['payment', 'expired'].includes(summary.status) && payment && payments.verify(payment.id)) {
+    if (['payment', 'expired'].includes(summary.status) && payment &&
+        (payments.verify(payment.id) || (payment.session_id && !payment.session_closed))) {
       return { ...view, checkout: { ...summary, status: 'processing' } };
     }
     if (summary.status !== 'expired') return view;
@@ -934,6 +935,7 @@ export function openBooking({ databasePath, now, staffPassword, demoOwners, emai
         const row = persistHold({
           ...current, pickupAt: Date.parse(current.pickupAt), returnAt: Date.parse(current.returnAt),
         }, time, { channel: 'widget', language: current.language });
+        replaceCheckout.run(current.id);
         resumes.replace(session.id, row.id);
         return resumeState(resumes.read(token, time), time);
       });

@@ -60,3 +60,40 @@ async function checkFullRefund({ app, path, calls, notify }) {
   const refunds = calls.filter(call => call.url.endsWith('/refunds'));
   assert.deepEqual(refunds.map(call => call.body.get('amount')), ['10000']);
 }
+
+test('Link do dokończenia rezerwacji czeka na wynik Stripe mimo wolnych rowerów i awarii odczytu', async t => {
+  const { app, selection, advance, settle, path, notify, network } = await stripeFixture(t);
+  const stock = await post(app, '/api/staff/shops/warszawa-demo/stock',
+    { itemId: selection.categoryId, quantity: 2 }, staff);
+  assert.equal(stock.status, 200);
+  settle('unpaid');
+  network.offline = true;
+  advance(15);
+  await assert.rejects(app.server.flushPayments());
+  const resume = '/api' + (await app.request(path + '/resume-message')).body.resumeUrl;
+  const state = async () => (await app.request(resume)).body.checkout.status;
+  assert.equal(await state(), 'processing');
+  assert.equal((await post(app, resume + '/confirm', {})).status, 409);
+  network.offline = false;
+  await app.server.flushPayments();
+  assert.equal(await state(), 'processing');
+  settle();
+  await app.server.flushPayments();
+  assert.equal(await state(), 'confirmed');
+  await notify({}, undefined, undefined, { type: 'checkout.session.async_payment_succeeded' });
+  assert.equal((await app.request('/api/staff/bookings', { headers: staff })).body.length, 1);
+});
+
+test('Ostateczna odmowa Stripe pozwala ponowić wybór, a późna wpłata za poprzedni wybór wraca do osoby wynajmującej', async t => {
+  const { app, advance, settle, path, notify } = await stripeFixture(t);
+  settle('unpaid');
+  advance(15);
+  const resume = '/api' + (await app.request(path + '/resume-message')).body.resumeUrl;
+  await notify({ payment_status: 'unpaid' }, undefined, undefined, { type: 'checkout.session.async_payment_failed' });
+  await notify({ payment_status: 'unpaid' });
+  const { status, quoteVersion } = (await app.request(resume)).body.checkout;
+  assert.equal(status, 'reconfirm');
+  assert.equal((await post(app, resume + '/confirm', { quoteVersion })).body.checkout.status, 'held');
+  await notify();
+  assert.equal((await app.request(path)).body.status, 'refund_started');
+});

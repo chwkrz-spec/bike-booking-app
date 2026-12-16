@@ -53,7 +53,7 @@ export function openStripe(db, settings, now, accept, resolve) {
   async function start(id) {
     const p = find.get(id);
     if (!p) throw new OperationError(404, 'Brak płatności Stripe.');
-    if (p.stage !== 'payment' || p.deadline <= now() || p.intent) return;
+    if (p.stage !== 'payment' || p.deadline <= now() || p.session_closed || p.intent) return;
     if (p.session_id) return p.session_url;
     const back = origin + '/stripe/result/' + id;
     const params = {
@@ -82,16 +82,20 @@ export function openStripe(db, settings, now, accept, resolve) {
     let event;
     try { event = JSON.parse(raw); } catch { reject(); }
     if (event.livemode !== false) reject();
-    if (!['checkout.session.completed', 'checkout.session.async_payment_succeeded'].includes(event.type)) return;
+    if (!['checkout.session.completed', 'checkout.session.async_payment_succeeded',
+      'checkout.session.async_payment_failed', 'checkout.session.expired'].includes(event.type)) return;
     const s = event.data?.object;
     if (!s?.client_reference_id) reject();
-    reconcileSession(s.client_reference_id, event.account, s);
+    reconcileSession(s.client_reference_id, event.account, s, event.type);
   }
 
-  function reconcileSession(id, owner, s) {
+  function reconcileSession(id, owner, s, eventType) {
     const p = find.get(id);
     verify(p, s);
     if (p.account !== owner || !p.session_id) reject();
+    if ((s.status === 'expired' || eventType === 'checkout.session.async_payment_failed') && s.payment_status === 'unpaid') {
+      db.prepare('UPDATE payments SET session_closed=1 WHERE id=? AND intent IS NULL').run(id);
+    }
     if (s.payment_status !== 'paid') return;
     if (!/^pi_\w+$/.test(s.payment_intent) || (p.intent && p.intent !== s.payment_intent)) reject();
     accept(p.id, s.payment_intent);
@@ -117,8 +121,10 @@ export function openStripe(db, settings, now, accept, resolve) {
     const path = 'checkout/sessions/' + p.session_id;
     const session = await api(p.account, path);
     reconcileSession(p.id, p.account, session);
-    if (session.status === 'open') await api(p.account, path + '/expire', {}, 'expire-' + p.id);
-    db.prepare('UPDATE payments SET session_closed=1 WHERE id=?').run(p.id);
+    if (session.status === 'open') {
+      const result = await api(p.account, path + '/expire', {}, 'expire-' + p.id);
+      reconcileSession(p.id, p.account, result);
+    }
   }
 
   async function flush() {
