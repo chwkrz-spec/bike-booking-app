@@ -1,11 +1,8 @@
-import { createHash, randomBytes } from 'node:crypto';
 import { amendedBooking } from './booking-amendments.js';
 import { cancellationRefund } from './cancellation-policy.js';
 import { OperationError } from './operation-error.js';
 import { renterItem, renterShop } from './renter-language.js';
-
-const tokenPattern = /^[A-Za-z0-9_-]{43}$/;
-const hashToken = (token) => createHash('sha256').update(token).digest('hex');
+import { generateToken, hashToken, tokenPattern } from './tokens.js';
 
 export function openBookingCancellations(db, {
   policies, refunds, simulator, management, now, languageOf, itemsForBooking, allocationForBooking, canCancelBooking, auditLog,
@@ -155,7 +152,7 @@ export function openBookingCancellations(db, {
       });
     },
     createPrivateUrl(bookingId) {
-      const token = randomBytes(32).toString('base64url');
+      const token = generateToken();
       saveToken.run(bookingId, hashToken(token));
       return '/booking/' + token;
     },

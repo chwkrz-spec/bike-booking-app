@@ -264,6 +264,7 @@ export function openBooking({
       ...checkoutSummary(row, time, payment, { includePaymentUrl }),
       items: savedItems(row).map((item) => renterItem(item, language)),
       language,
+      paymentSimulator: includePaymentUrl,
       ...(link && { channel: 'staff' }),
       ...(resumeRequested && { resumeRequested: true }),
       ...(resumeDispatched && { resumeDispatched: true }),
@@ -684,7 +685,11 @@ export function openBooking({
     ));
     return {
       shop: { ...renterShop(selectedShop, language), terms, termsVersion },
-      ...(channel === 'widget' && { shops: management.publicShops(partnerId, language), policy }),
+      ...(channel === 'widget' && {
+        shops: management.publicShops(partnerId, language),
+        policy,
+        paymentSimulator: usesSimulatorForShop(selectedShop.id),
+      }),
       category: { id: category.id, name: equipment.find(({ id }) => id === category.id).name },
       equipment,
       languages: shopLanguages(selectedShop),

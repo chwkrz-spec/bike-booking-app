@@ -81,6 +81,7 @@ test('Gość przechodzi 4 kroki akordeonu, widzi skrócone i pełne warunki oraz
   await page.getByRole('button', { name: 'Zamknij' }).click();
   assert.equal(await dialog.evaluate((el) => el.open), false);
 
+  await page.getByText('Symulator płatności otworzy się w osobnym oknie.').waitFor();
   await page.locator('#accept-terms').check();
   app.advance(8);
   const [popup] = await Promise.all([

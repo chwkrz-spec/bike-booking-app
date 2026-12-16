@@ -50,6 +50,7 @@ let refreshing = false;
 let shownTermsVersion;
 let pendingQuote;
 let draftTimer;
+let activeCheckoutSimulator = false;
 
 function syncPhonePrefixDisplay() {
   phonePrefixDisplay.textContent = phonePrefixSelect.value || '+48';
@@ -644,6 +645,7 @@ function restoreDraft() {
 function clearCheckout() {
   activeId = undefined;
   activeHoldSnapshot = null;
+  activeCheckoutSimulator = false;
   widget.storage.removeItem(checkoutKey);
   widget.storage.removeItem(attemptKey);
   widget.storage.removeItem(draftKey);
@@ -672,6 +674,8 @@ async function syncFormSelectionFromCheckout(checkout) {
 
 async function showCheckout(checkout) {
   useLanguage(checkout.language);
+  activeCheckoutSimulator = Boolean(checkout.paymentSimulator ?? offer?.paymentSimulator);
+  get('payment-simulator-hint').hidden = !activeCheckoutSimulator;
   stopCountdown();
   clearInterval(pendingRefresh);
   const summary = checkout.items.map(({ name, quantity }) => name + ' × ' + quantity).join(', ');
@@ -1078,7 +1082,7 @@ get('details').addEventListener('submit', async (event) => {
   const button = event.submitter ?? get('proceed-to-payment');
   button.disabled = true;
   get('error').hidden = true;
-  const popup = window.open('', '_blank', 'popup,width=620,height=720');
+  const popup = activeCheckoutSimulator ? window.open('', '_blank', 'popup,width=620,height=720') : null;
   if (popup) popup.opener = null;
   try {
     const checkout = await request('/api/checkouts/' + activeId + '/payment', details());
