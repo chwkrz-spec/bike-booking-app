@@ -206,12 +206,22 @@ export function createApp({
         if (!operatorToken || supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) {
           return json(response, 401, { error: 'Wymagane logowanie operatora.' });
         }
+        if (path === '/api/operator/audit-log' && method === 'GET') {
+          return json(response, 200, booking.queryAuditLog({
+            partnerId: url.searchParams.get('partnerId') ?? undefined,
+            action: url.searchParams.get('action') ?? undefined,
+            beforeId: url.searchParams.get('beforeId') ?? undefined,
+            limit: url.searchParams.get('limit') ?? undefined,
+          }));
+        }
         if (path === '/api/operator/email-attempts' && method === 'GET') return json(response, 200, booking.reviewEmailAttempts());
         const emailAttempt = path.match(/^\/api\/operator\/email-attempts\/([^/]+)\/accept$/);
         if (emailAttempt && method === 'POST') {
           const input = await staffBody(request);
           if (typeof input.evidence !== 'string' || !input.evidence.trim() || input.evidence.length > 1000) throw new OperationError(400, 'Podaj dowód przyjęcia przez dostawcę.');
-          if (!booking.acceptEmailAttempt(decodeURIComponent(emailAttempt[1]), input.evidence.trim())) throw new OperationError(404, 'Nie znaleziono nieznanej próby.');
+          if (!booking.acceptEmailAttempt(decodeURIComponent(emailAttempt[1]), input.evidence.trim(), {
+            ip: clientIp(request, { trustProxy }),
+          })) throw new OperationError(404, 'Nie znaleziono nieznanej próby.');
           return json(response, 200, { accepted: true });
         }
         return json(response, 404, { error: 'Nie znaleziono strony.' });
@@ -228,12 +238,21 @@ export function createApp({
           const ipCheck = loginIpLimiter.check(ip);
           const accountCheck = accountKey ? loginAccountLimiter.check(accountKey) : { allowed: true, retryAfterSeconds: 0 };
           if (!ipCheck.allowed || !accountCheck.allowed) {
+            const retryAfterSeconds = Math.max(ipCheck.retryAfterSeconds, accountCheck.retryAfterSeconds);
+            booking.auditLoginRateLimited({
+              partnerId,
+              username,
+              ip,
+              ipLimited: !ipCheck.allowed,
+              accountLimited: !accountCheck.allowed,
+              retryAfterSeconds,
+            });
             throw new RateLimitError(
               'Zbyt wiele nieudanych prób logowania. Spróbuj ponownie za chwilę.',
-              Math.max(ipCheck.retryAfterSeconds, accountCheck.retryAfterSeconds),
+              retryAfterSeconds,
             );
           }
-          const result = management.login({ partnerId, username, password });
+          const result = management.login({ partnerId, username, password, ip });
           if (!result) {
             loginIpLimiter.record(ip);
             if (accountKey) loginAccountLimiter.record(accountKey);
@@ -244,7 +263,9 @@ export function createApp({
         }
         if (path === '/api/staff/logout' && method === 'POST') {
           await staffBody(request);
-          management.logoutSession(cookieValue(request.headers.cookie, sessionCookieName));
+          management.logoutSession(cookieValue(request.headers.cookie, sessionCookieName), {
+            ip: clientIp(request, { trustProxy }),
+          });
           response.setHeader('Set-Cookie', sessionCookieHeader(sessionCookieName, '', secureSession, 0));
           return json(response, 200, { ok: true });
         }
@@ -253,7 +274,8 @@ export function createApp({
       if (path === '/staff' || path === '/staff/owner-dashboard' || path.startsWith('/api/staff/')) {
         const sessionActor = management.authenticateSession(cookieValue(request.headers.cookie, sessionCookieName));
         const basicActor = !sessionActor && allowBasicAuth ? management.authenticateBasic(request.headers.authorization) : null;
-        const actor = sessionActor ?? basicActor;
+        const baseActor = sessionActor ?? basicActor;
+        const actor = baseActor && { ...baseActor, ip: clientIp(request, { trustProxy }) };
         const authMethod = sessionActor ? 'session' : basicActor ? 'basic' : null;
         if ((path === '/staff' || path === '/staff/owner-dashboard') && method === 'GET') {
           if (!actor) {

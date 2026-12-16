@@ -36,7 +36,7 @@ function termsText(shop, policy, channel, language) {
   ].join('\n\n');
 }
 
-export function openCancellationPolicies(db, management) {
+export function openCancellationPolicies(db, management, auditLog) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS partner_cancellation_policies (
       partner_id TEXT PRIMARY KEY REFERENCES partners(id),
@@ -96,6 +96,17 @@ export function openCancellationPolicies(db, management) {
 
       const settings = { ...current, ...input };
       savePolicy.run(actor.partnerId, JSON.stringify(settings));
+      auditLog?.record({
+        actorRole: actor.role,
+        actorPartnerId: actor.partnerId,
+        actorUsername: actor.username,
+        ip: actor.ip ?? null,
+        action: 'cancellation_policy.updated',
+        targetType: 'cancellation_policy',
+        targetId: actor.partnerId,
+        partnerId: actor.partnerId,
+        details: { fields, policy: settings },
+      });
       return settings;
     },
     accept(checkout, termsVersion, channel, language) {
