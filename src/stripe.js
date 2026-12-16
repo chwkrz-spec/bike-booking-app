@@ -85,9 +85,13 @@ export function openStripe(db, settings, now, accept, resolve) {
     if (!['checkout.session.completed', 'checkout.session.async_payment_succeeded'].includes(event.type)) return;
     const s = event.data?.object;
     if (!s?.client_reference_id) reject();
-    const p = find.get(s.client_reference_id);
+    reconcileSession(s.client_reference_id, event.account, s);
+  }
+
+  function reconcileSession(id, owner, s) {
+    const p = find.get(id);
     verify(p, s);
-    if (p.account !== event.account || !p.session_id) reject();
+    if (p.account !== owner || !p.session_id) reject();
     if (s.payment_status !== 'paid') return;
     if (!/^pi_\w+$/.test(s.payment_intent) || (p.intent && p.intent !== s.payment_intent)) reject();
     accept(p.id, s.payment_intent);
@@ -112,6 +116,7 @@ export function openStripe(db, settings, now, accept, resolve) {
   async function expire(p) {
     const path = 'checkout/sessions/' + p.session_id;
     const session = await api(p.account, path);
+    reconcileSession(p.id, p.account, session);
     if (session.status === 'open') await api(p.account, path + '/expire', {}, 'expire-' + p.id);
     db.prepare('UPDATE payments SET session_closed=1 WHERE id=?').run(p.id);
   }

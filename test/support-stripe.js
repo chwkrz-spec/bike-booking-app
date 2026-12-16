@@ -54,11 +54,15 @@ export async function stripeHarness(t, { assisted = false, databasePath } = {}) 
     return post(app, '/api/stripe/webhook', body, { 'stripe-signature': signature ?? 't=' + ts + ',v1=' + hmac });
   }
   const advance = minutes => { elapsed += minutes; app.advance(minutes); };
-  return { app, notify, calls, stripe, refundStatuses, advance };
+  return { app, notify, calls, stripe, refundStatuses, advance, settle };
+
+  function settle() {
+    Object.assign(session, { status: 'complete', payment_status: 'paid', payment_intent: 'pi_demo' });
+  }
 }
 
 export async function stripeFixture(t, assisted = false, databasePath, { hourlyRate = 10000, accessoryRate } = {}) {
-  const { app, notify, calls, stripe, refundStatuses, advance } = await stripeHarness(t, { assisted, databasePath });
+  const { app, notify, calls, stripe, refundStatuses, advance, settle } = await stripeHarness(t, { assisted, databasePath });
   const shop = '/api/staff/shops/warszawa-demo';
   await post(app, shop + '/catalog', { id: 'rower-turystyczny', kind: 'bike', name: 'Rower turystyczny',
     hourlyRate, dayRate: null, fullDayRate: null }, staff);
@@ -82,6 +86,6 @@ export async function stripeFixture(t, assisted = false, databasePath, { hourlyR
   assert.equal((await open()).headers.get('location'), 'https://checkout.stripe.com/c/pay/test');
   await open();
   assert.equal(calls.length, 1);
-  return { app, path, notify, calls, stripe, refundStatuses, advance, open, id: calls[0].body.get('client_reference_id') };
+  return { app, path, selection, notify, calls, stripe, refundStatuses, advance, settle, open, id: calls[0].body.get('client_reference_id') };
 }
 
