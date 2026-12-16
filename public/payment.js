@@ -1,5 +1,5 @@
 import { formatAmount, get, request, startCountdown } from './common.js';
-import { setRenterLanguage, showRenterError as showError, t } from './renter-language.js';
+import { unfulfilledMessage, setRenterLanguage, showRenterError as showError, t } from './renter-language.js';
 
 const id = window.location.pathname.split('/').at(-1);
 const stripe = location.pathname.startsWith('/stripe/result/');
@@ -22,7 +22,7 @@ function showStatus(checkout) {
     }
     const waitingForLatePayment = ['expired', 'replaced'].includes(checkout.status) &&
       Date.parse(checkout.serverTime) < Date.parse(checkout.expiresAt) + 5 * 60_000;
-    if (checkout.status === 'payment' || waitingForLatePayment) {
+    if (checkout.status === 'payment' || waitingForLatePayment || checkout.refund?.status === 'pending') {
       poll = setTimeout(() => load().catch(showError), 2500);
     }
   }
@@ -43,7 +43,7 @@ function showStatus(checkout) {
       confirmed: t('Płatność zweryfikowana', 'Payment verified'),
       cancelled: t('Rezerwacja anulowana.', 'Booking cancelled.'),
       no_show: t('Sprzęt nieodebrany.', 'Equipment not collected.'),
-      refund_started: t('Nie możemy zrealizować Twojej rezerwacji. Zleciliśmy pełny zwrot płatności.', 'We cannot fulfil your booking. We have initiated a full refund.'),
+      refund_started: unfulfilledMessage(checkout.refund),
       replaced: t('Ten link do płatności został zastąpiony. Użyj ostatniego linku od obsługi.', 'This payment link has been replaced. Use the latest link from the shop.'),
     };
     get('payment-status').textContent = messages[checkout.status] ?? t('Okno płatności wygasło.', 'The payment window has expired.');

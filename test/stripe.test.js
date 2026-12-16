@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
 import assert from 'node:assert/strict';
 import { startTestApp } from './support.js';
-import { account, date, post, secret, staff, stripeFixture as fixture } from './support-stripe.js';
+import { account, date, post, secret, staff, staffBookings, refundHistory, stripeFixture as fixture } from './support-stripe.js';
 
 test('Stripe weryfikuje wpłatę 100 PLN i rozlicza zwrot 40 PLN raz', async t => {
   const { app, path, calls, notify, id } = await fixture(t);
@@ -27,12 +27,12 @@ test('Stripe weryfikuje wpłatę 100 PLN i rozlicza zwrot 40 PLN raz', async t =
   assert.equal((await notify()).status, 200);
   assert.equal((await notify()).status, 200);
   assert.equal((await post(app, simulator + '/refund', {})).status, 404);
-  const { body: bookings } = await app.request('/api/staff/bookings', { headers: staff });
+  const bookings = await staffBookings(app);
   assert.equal(bookings.length, 1);
   const message = (await app.request(path + '/confirmation')).body;
   const manage = '/api' + message.bookingUrl.replace('/booking/', '/bookings/');
   assert.equal((await post(app, manage + '/cancel', {})).status, 200);
-  const history = async () => (await app.request('/api/staff/bookings/' + bookings[0].id + '/refunds', { headers: staff })).body;
+  const history = () => refundHistory(app, bookings[0]);
   assert.equal((await history())[0].status, 'pending');
   await app.server.flushPayments();
   await app.server.flushPayments();
@@ -189,7 +189,7 @@ test('Stripe odrzuca tryb rzeczywisty i nie cofa potwierdzenia po zdarzeniu nieo
   assert.equal((await notify({}, account, undefined, { type: 'checkout.session.async_payment_succeeded' })).status, 200);
   assert.equal((await notify({ payment_status: 'unpaid' })).status, 200);
   assert.equal((await app.request(status)).body.status, 'confirmed');
-  assert.equal((await app.request('/api/staff/bookings', { headers: staff })).body.length, 1);
+  assert.equal((await staffBookings(app)).length, 1);
 });
 
 test('Stripe odrzuca tę samą transakcję przypisaną do drugiej sesji płatności', async t => {
@@ -216,13 +216,13 @@ test('Kolejne zmiany i pełny zwrot Stripe rozliczają pierwotną prowizję w gr
   const { app, calls, notify, advance, id } = await fixture(t, false, undefined, { hourlyRate: 9989, accessoryRate: 10 });
   assert.equal((await notify()).status, 200);
   assert.equal(calls[0].body.get('payment_intent_data[application_fee_amount]'), '500');
-  const { body: [booking] } = await app.request('/api/staff/bookings', { headers: staff });
+  const [booking] = await staffBookings(app);
   assert.equal(booking.total, 10009);
   advance((Date.parse(booking.pickupAt) - Date.parse(date)) / 60000);
 
   const base = '/api/staff/bookings/' + booking.id;
   const amendment = '/api/staff/shops/warszawa-demo/bookings/' + booking.id + '/amendment';
-  const history = async () => (await app.request(base + '/refunds', { headers: staff })).body;
+  const history = () => refundHistory(app, booking);
   const finances = async () => (await app.request('/api/staff/owner-dashboard?shopId=warszawa-demo', { headers: staff })).body.finances;
   for (const [platformDebit, completedBefore] of [[0, 0], [1, 10]]) {
     const removedItems = [{ itemId: 'kask', quantity: 1 }];
@@ -258,7 +258,7 @@ test('Kolejne zmiany i pełny zwrot Stripe rozliczają pierwotną prowizję w gr
 test('Nieudany pełny zwrot Stripe jest widoczny w historii i nie zwiększa zwrotów w panelu właściciela', async t => {
   const { app, notify, calls, refundStatuses, id } = await fixture(t);
   assert.equal((await notify()).status, 200);
-  const { body: [booking] } = await app.request('/api/staff/bookings', { headers: staff });
+  const [booking] = await staffBookings(app);
   const base = '/api/staff/bookings/' + booking.id;
   refundStatuses.push('failed');
   assert.equal((await post(app, base + '/cancel', {}, staff)).body.refundStatus, 'pending');
@@ -273,4 +273,12 @@ test('Nieudany pełny zwrot Stripe jest widoczny w historii i nie zwiększa zwro
   assert.equal(refund.platformDebit, 500);
   const { body: { finances } } = await app.request('/api/staff/owner-dashboard?shopId=warszawa-demo', { headers: staff });
   assert.deepEqual(finances, { collected: 10000, refunded: 0, currency: 'PLN' });
+});
+
+test('Stripe Checkout zachowuje język rezerwacji i nazwę usługi', async t => {
+  for (const [language, title] of [['en', 'Equipment booking'], ['pl', 'Rezerwacja sprzętu']]) {
+    const { calls } = await fixture(t, false, undefined, { language });
+    assert.equal(calls[0].body.get('locale'), language);
+    assert.equal(calls[0].body.get('line_items[0][price_data][product_data][name]'), title);
+  }
 });

@@ -8,10 +8,19 @@ export const secret = 'whsec_fixture';
 export const date = '2027-01-15T13:03:00.000Z';
 export const post = (app, path, body, headers) => app.request(path, { method: 'POST', body, headers });
 
+export async function staffBookings(app) {
+  return (await app.request('/api/staff/bookings', { headers: staff })).body;
+}
+
+export async function refundHistory(app, booking) {
+  return (await app.request('/api/staff/bookings/' + booking.id + '/refunds', { headers: staff })).body;
+}
+
 export async function stripeHarness(t, { assisted = false, databasePath } = {}) {
   let elapsed = 0;
   const calls = [];
   let session;
+  const network = {};
   const refunds = new Map();
   const refundKeys = new Map();
   const refundStatuses = [];
@@ -29,6 +38,7 @@ export async function stripeHarness(t, { assisted = false, databasePath } = {}) 
         return Response.json(session);
       }
       if (url.endsWith('refunds')) {
+        if (network.rejectRefund) return Response.json({ error: { type: 'invalid_request_error' } }, { status: 400 });
         const token = headers['Idempotency-Key'];
         if (refundKeys.has(token)) return Response.json(refundKeys.get(token));
         const refund = { id: 're_test_' + (refunds.size + 1), payment_intent: 'pi_demo', amount: Number(body.get('amount')),
@@ -42,6 +52,8 @@ export async function stripeHarness(t, { assisted = false, databasePath } = {}) 
         if (refund.status === 'pending') refund.status = refundStatuses.shift() ?? 'succeeded';
         return Response.json(refund);
       }
+      if (network.offline) throw new Error('Stripe unavailable');
+      if (url.endsWith('/expire')) Object.assign(session, { status: 'expired', payment_status: 'unpaid' });
       return Response.json(session);
     },
   };
@@ -54,15 +66,15 @@ export async function stripeHarness(t, { assisted = false, databasePath } = {}) 
     return post(app, '/api/stripe/webhook', body, { 'stripe-signature': signature ?? 't=' + ts + ',v1=' + hmac });
   }
   const advance = minutes => { elapsed += minutes; app.advance(minutes); };
-  return { app, notify, calls, stripe, refundStatuses, advance, settle };
+  return { app, notify, calls, stripe, refundStatuses, advance, settle, network };
 
-  function settle() {
-    Object.assign(session, { status: 'complete', payment_status: 'paid', payment_intent: 'pi_demo' });
+  function settle(payment_status = 'paid') {
+    Object.assign(session, { status: 'complete', payment_status, payment_intent: 'pi_demo' });
   }
 }
 
-export async function stripeFixture(t, assisted = false, databasePath, { hourlyRate = 10000, accessoryRate } = {}) {
-  const { app, notify, calls, stripe, refundStatuses, advance, settle } = await stripeHarness(t, { assisted, databasePath });
+export async function stripeFixture(t, assisted = false, databasePath, { hourlyRate = 10000, accessoryRate, language = 'pl' } = {}) {
+  const { app, notify, calls, stripe, refundStatuses, advance, settle, network } = await stripeHarness(t, { assisted, databasePath });
   const shop = '/api/staff/shops/warszawa-demo';
   await post(app, shop + '/catalog', { id: 'rower-turystyczny', kind: 'bike', name: 'Rower turystyczny',
     hourlyRate, dayRate: null, fullDayRate: null }, staff);
@@ -70,6 +82,10 @@ export async function stripeFixture(t, assisted = false, databasePath, { hourlyR
     freeCancellationMinutes: 1440, lateRefundPercent: 40, noShowGraceMinutes: 45,
   }, staff);
   const selection = app.selection((await app.request('/api/offer')).body);
+  if (language === 'en') {
+    await post(app, shop + '/renter-copy', { termsEn: 'Return the equipment on time.' }, staff);
+    selection.language = language;
+  }
   if (accessoryRate !== undefined) {
     await post(app, shop + '/catalog', { id: 'kask', kind: 'accessory', name: 'Kask', bookingRate: accessoryRate }, staff);
     selection.items = [{ itemId: selection.categoryId, quantity: 1 }, { itemId: 'kask', quantity: 2 }];
@@ -79,13 +95,12 @@ export async function stripeFixture(t, assisted = false, databasePath, { hourlyR
     : (await post(app, '/api/checkouts', selection)).body;
   const path = '/api/checkouts/' + hold.id;
   if (assisted) advance(8);
-  const details = assisted ? { termsVersion: hold.termsVersion } : { email, phone: '+48 500 123 456' };
+  const details = assisted ? { termsVersion: hold.termsVersion } : { requestResumeLink: true, email, phone: '+48 500 123 456' };
   const payment = await post(app, path + '/payment', { ...details, acceptedTerms: true, riderHeights: [176] });
   assert.equal(payment.status, 200, JSON.stringify(payment.body));
   const open = () => fetch(app.origin + payment.body.paymentUrl, { redirect: 'manual' });
   assert.equal((await open()).headers.get('location'), 'https://checkout.stripe.com/c/pay/test');
   await open();
   assert.equal(calls.length, 1);
-  return { app, path, selection, notify, calls, stripe, refundStatuses, advance, settle, open, id: calls[0].body.get('client_reference_id') };
+  return { app, path, selection, notify, calls, stripe, refundStatuses, advance, settle, network, open, id: calls[0].body.get('client_reference_id') };
 }
-

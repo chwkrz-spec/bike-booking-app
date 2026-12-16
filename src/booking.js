@@ -13,7 +13,7 @@ import { openRefunds } from './refunds.js';
 import { category } from './catalog.js';
 import { openOwnerDashboard } from './owner-dashboard.js';
 import { OperationError } from './operation-error.js';
-import { openPayments } from './payments.js';
+import { openPayments, paymentUrl } from './payments.js';
 import { openShopManagement } from './shop-management.js';
 import { openCheckoutResumes } from './checkout-resume.js';
 import { openWidgets } from './widgets.js';
@@ -66,7 +66,7 @@ function checkoutSummary(row, now, payment) {
     serverTime: new Date(now).toISOString(),
     total: row.total,
     currency: 'PLN',
-    ...(payment && row.status !== 'replaced' && { paymentUrl: (payment.provider === 'stripe' ? '/stripe/pay/' : '/payment-simulator/') + payment.id }),
+    ...(payment && row.status !== 'replaced' && { paymentUrl: paymentUrl(payment) }),
   };
 }
 
@@ -203,6 +203,7 @@ export function openBooking({ databasePath, now, staffPassword, demoOwners, emai
       ...checkoutSummary(row, time, payment),
       items: savedItems(row).map((item) => renterItem(item, language)),
       language,
+      ...(row.status === 'refund_started' && payment && { refund: payments.refund(payment.id) }),
       ...(link && { channel: 'staff' }),
       ...(resumeRequested && { resumeRequested: true }),
       ...(resumeMessage && { resumeMessage }),
@@ -395,7 +396,7 @@ export function openBooking({ databasePath, now, staffPassword, demoOwners, emai
     const { language } = summary;
     const draft = JSON.parse(session.draft);
     const view = { checkout: summary, draft, shop: renterShop(shop, language) };
-    if (['payment', 'expired'].includes(summary.status) && payment && payments.verify(payment.id)) {
+    if (['payment', 'expired'].includes(summary.status) && payment && payments.processing(payment)) {
       return { ...view, checkout: { ...summary, status: 'processing' } };
     }
     if (summary.status !== 'expired') return view;
@@ -934,6 +935,7 @@ export function openBooking({ databasePath, now, staffPassword, demoOwners, emai
         const row = persistHold({
           ...current, pickupAt: Date.parse(current.pickupAt), returnAt: Date.parse(current.returnAt),
         }, time, { channel: 'widget', language: current.language });
+        replaceCheckout.run(current.id);
         resumes.replace(session.id, row.id);
         return resumeState(resumes.read(token, time), time);
       });
@@ -984,7 +986,7 @@ export function openBooking({ databasePath, now, staffPassword, demoOwners, emai
         const current = checkout(payment.checkout_id);
         const time = now();
         flushResumes(time);
-        const refund = payments.refund(id);
+        const refund = payments.refund(id, provider);
         return {
           status: describeCheckout(current, time).status,
           total: current.total,
@@ -1123,6 +1125,12 @@ export function openBooking({ databasePath, now, staffPassword, demoOwners, emai
         recordReturn.run(bookingId, actor.username, now());
         return equipmentReturn(selectStaffBooking.get(shopId, bookingId));
       });
+    },
+    unfulfilledRefunds(actor, shopId) {
+      management.accessible(actor, shopId);
+      return db.prepare(`SELECT p.id FROM payments p JOIN checkouts c ON c.id=p.checkout_id
+        WHERE c.shop_id=? AND c.status='refund_started'`).all(shopId)
+        .map(({ id }) => payments.refund(id)).filter(refund => refund.status !== 'completed');
     },
     staffBookings(actor, shopId) {
       const ids = shopId === undefined ? management.shops(actor).map(({ id }) => id) : [shopId];

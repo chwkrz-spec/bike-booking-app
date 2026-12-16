@@ -205,7 +205,7 @@ export function createApp({
         if (shopCopy && method === 'POST') {
           return json(response, 200, management.copyConfiguration(actor, shopCopy[1], await staffBody(request)));
         }
-        const shopRoute = path.match(/^\/api\/staff\/shops\/([\w-]+)\/(settings|stock|catalog|bookings|renter-copy)$/);
+        const shopRoute = path.match(/^\/api\/staff\/shops\/([\w-]+)\/(settings|stock|catalog|bookings|unfulfilled-refunds|renter-copy)$/);
         if (shopRoute) {
           const [, shopId, resource] = shopRoute;
           if (resource === 'renter-copy') {
@@ -227,6 +227,7 @@ export function createApp({
             if (method === 'GET') return json(response, 200, management.stock(actor, shopId));
             if (method === 'POST') return json(response, 200, management.stock(actor, shopId, await staffBody(request)));
           }
+          if (method === 'GET' && resource === 'unfulfilled-refunds') return json(response, 200, booking.unfulfilledRefunds(actor, shopId));
           if (method === 'GET' && resource === 'bookings') return json(response, 200, booking.staffBookings(actor, shopId));
         }
       }

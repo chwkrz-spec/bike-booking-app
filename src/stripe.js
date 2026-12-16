@@ -36,14 +36,19 @@ export function openStripe(db, settings, now, accept, resolve) {
         ...(token && { 'Idempotency-Key': token }) },
       body: params && new URLSearchParams(params),
     });
+    if (path === 'refunds' && response.status === 400) {
+      const body = await response.json();
+      if (body.error?.type === 'invalid_request_error') return null;
+    }
     if (!response.ok) throw new OperationError(502, 'Stripe odrzucił żądanie (' + response.status + ').');
     const result = await response.json();
     if (result.livemode === true) reject();
     return result;
   }
 
-  const find = db.prepare(`SELECT p.*, c.total, c.deadline, c.status AS stage
-    FROM payments p JOIN checkouts c ON p.checkout_id=c.id WHERE p.id=? AND p.provider='stripe'`);
+  const find = db.prepare(`SELECT p.*, c.total, c.deadline, c.status AS stage, COALESCE(l.language, 'pl') AS locale
+    FROM payments p JOIN checkouts c ON p.checkout_id=c.id
+    LEFT JOIN checkout_languages l ON l.checkout_id=c.id WHERE p.id=? AND p.provider='stripe'`);
   function verify(p, session) {
     if (!p || !session.id?.startsWith('cs_test_') || session.livemode !== false ||
         session.client_reference_id !== p.id || session.currency !== 'pln' ||
@@ -53,15 +58,15 @@ export function openStripe(db, settings, now, accept, resolve) {
   async function start(id) {
     const p = find.get(id);
     if (!p) throw new OperationError(404, 'Brak płatności Stripe.');
-    if (p.stage !== 'payment' || p.deadline <= now() || p.intent) return;
+    if (p.stage !== 'payment' || p.deadline <= now() || p.session_closed || p.intent) return;
     if (p.session_id) return p.session_url;
     const back = origin + '/stripe/result/' + id;
     const params = {
-      mode: 'payment', client_reference_id: id, success_url: back, cancel_url: back + '?cancel=1',
+      mode: 'payment', locale: p.locale, client_reference_id: id, success_url: back, cancel_url: back + '?cancel=1',
       'payment_method_types[0]': 'card', ...(p.blik && { 'payment_method_types[1]': 'blik' }),
       'line_items[0][price_data][currency]': 'pln',
       'line_items[0][price_data][unit_amount]': p.total,
-      'line_items[0][price_data][product_data][name]': 'Rezerwacja sprzętu',
+      'line_items[0][price_data][product_data][name]': p.locale === 'en' ? 'Equipment booking' : 'Rezerwacja sprzętu',
       'line_items[0][quantity]': 1,
       'payment_intent_data[application_fee_amount]': commission(p.total),
     };
@@ -82,16 +87,20 @@ export function openStripe(db, settings, now, accept, resolve) {
     let event;
     try { event = JSON.parse(raw); } catch { reject(); }
     if (event.livemode !== false) reject();
-    if (!['checkout.session.completed', 'checkout.session.async_payment_succeeded'].includes(event.type)) return;
+    if (!['checkout.session.completed', 'checkout.session.async_payment_succeeded',
+      'checkout.session.async_payment_failed', 'checkout.session.expired'].includes(event.type)) return;
     const s = event.data?.object;
     if (!s?.client_reference_id) reject();
-    reconcileSession(s.client_reference_id, event.account, s);
+    reconcileSession(s.client_reference_id, event.account, s, event.type);
   }
 
-  function reconcileSession(id, owner, s) {
+  function reconcileSession(id, owner, s, eventType) {
     const p = find.get(id);
     verify(p, s);
     if (p.account !== owner || !p.session_id) reject();
+    if ((s.status === 'expired' || eventType === 'checkout.session.async_payment_failed') && s.payment_status === 'unpaid') {
+      db.prepare('UPDATE payments SET session_closed=1 WHERE id=? AND intent IS NULL').run(id);
+    }
     if (s.payment_status !== 'paid') return;
     if (!/^pi_\w+$/.test(s.payment_intent) || (p.intent && p.intent !== s.payment_intent)) reject();
     accept(p.id, s.payment_intent);
@@ -106,7 +115,9 @@ export function openStripe(db, settings, now, accept, resolve) {
     const result = remote_id ? await api(account, 'refunds/' + remote_id)
       : await api(account, 'refunds', { payment_intent: intent, amount,
         refund_application_fee: 'true', 'metadata[request_id]': id }, 'refund-' + id);
-    if (!/^re_\w+$/.test(result.id) || result.payment_intent !== intent ||
+    // Never infer failure after losing an earlier response: the refund could already exist.
+    if (result === null && !row.started) return resolve(id, 'failed');
+    if (!result || !/^re_\w+$/.test(result.id) || result.payment_intent !== intent ||
         result.amount !== amount || result.currency !== 'pln' || result.metadata?.request_id !== id) reject();
     db.prepare('UPDATE stripe_refunds SET remote_id=? WHERE request_id=?').run(result.id, id);
     if (result.status === 'succeeded') resolve(id, 'completed');
@@ -117,8 +128,10 @@ export function openStripe(db, settings, now, accept, resolve) {
     const path = 'checkout/sessions/' + p.session_id;
     const session = await api(p.account, path);
     reconcileSession(p.id, p.account, session);
-    if (session.status === 'open') await api(p.account, path + '/expire', {}, 'expire-' + p.id);
-    db.prepare('UPDATE payments SET session_closed=1 WHERE id=?').run(p.id);
+    if (session.status === 'open') {
+      const result = await api(p.account, path + '/expire', {}, 'expire-' + p.id);
+      reconcileSession(p.id, p.account, result);
+    }
   }
 
   async function flush() {

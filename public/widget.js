@@ -2,7 +2,7 @@ import {
   formatAmount, formatDateOnly, formatSlot, formatTimeOnly, get, request, startCountdown, warsawDateKey,
 } from './common.js';
 import { COUNTRY_CALLING_CODES, splitInternationalPhone, stripLeadingZeros } from './country-codes.js';
-import { setRenterLanguage, showRenterError as showError, t } from './renter-language.js';
+import { unfulfilledMessage, setRenterLanguage, showRenterError as showError, t } from './renter-language.js';
 import { openWidgetContext } from './widget-context.js';
 
 const widget = openWidgetContext();
@@ -695,7 +695,7 @@ async function showCheckout(checkout) {
       return;
     }
     const message = checkout.status === 'refund_started'
-      ? (await request('/api/checkouts/' + checkout.id + '/payment-failure')).content
+      ? unfulfilledMessage(checkout.refund)
       : t('Blokada wygasła. Wybierz termin ponownie.', 'Your checkout hold has expired. Choose a time again.');
     if (resumeApi) {
       showStep(null);
