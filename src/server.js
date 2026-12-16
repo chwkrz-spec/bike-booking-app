@@ -88,7 +88,7 @@ const assets = new Map([
   ['/assets/staff-widgets.js', ['staff-widgets.js', 'text/javascript']],
 ]);
 
-async function file(response, name, type = 'text/html', { widgetMode } = {}) {
+async function file(response, name, type = 'text/html', { widgetMode, noIndex } = {}) {
   const content = await readFile(new URL('../public/' + name, import.meta.url));
   let policy = "default-src 'self'; object-src 'none'; base-uri 'none'";
   if (widgetMode) policy += "; img-src 'self' https:";
@@ -98,6 +98,7 @@ async function file(response, name, type = 'text/html', { widgetMode } = {}) {
     'Cache-Control': 'no-store',
     'Referrer-Policy': 'no-referrer',
     'X-Content-Type-Options': 'nosniff',
+    ...(noIndex && { 'X-Robots-Tag': 'noindex, nofollow' }),
     'Content-Security-Policy': policy,
   });
   response.end(content);
@@ -136,11 +137,13 @@ export function createApp({
   staffPassword,
   demoOwners = [],
   allowSimulatedRefunds = false,
+  allowPartnerSimulator = false,
   allowBasicAuth = false,
   requireHttpsOrigin = false,
   emailDelivery,
   publicOrigin,
   operatorToken,
+  verifyPayment,
 } = {}) {
   const canonicalOrigin = requireHttpsOrigin
     ? validateServerPublicOrigin(publicOrigin, { allowInsecureLocal: false })
@@ -149,7 +152,16 @@ export function createApp({
       : undefined;
   const secureSession = typeof canonicalOrigin === 'string' && canonicalOrigin.startsWith('https://');
   const sessionCookieName = secureSession ? '__Host-staff_session' : 'staff_session';
-  const booking = openBooking({ databasePath, now, staffPassword, demoOwners, emailDelivery, publicOrigin: canonicalOrigin });
+  const booking = openBooking({
+    databasePath,
+    now,
+    staffPassword,
+    demoOwners,
+    emailDelivery,
+    publicOrigin: canonicalOrigin,
+    allowPartnerSimulator,
+    verifyPayment,
+  });
   const { management, widgets } = booking;
 
   const server = createServer(async (request, response) => {
@@ -343,6 +355,10 @@ export function createApp({
         return json(response, 200, booking.cancelRenterBooking(renterBooking[1], await staffBody(request)));
       }
 
+      const assistedCheckoutPayment = path.match(/^\/api\/staff-checkout\/([\w-]+)\/payment$/);
+      if (method === 'POST' && assistedCheckoutPayment) {
+        return json(response, 200, booking.startStaffPayment(assistedCheckoutPayment[1], await body(request)));
+      }
       const assistedCheckout = path.match(/^\/api\/staff-checkout\/([\w-]+)$/);
       if (method === 'GET' && assistedCheckout) return json(response, 200, booking.staffCheckout(assistedCheckout[1]));
 
@@ -419,21 +435,29 @@ export function createApp({
       if (method === 'POST' && path === '/api/checkouts') return json(response, 201, booking.hold(await body(request)));
       if (method === 'GET' && checkout) return json(response, 200, booking.checkout(checkout[1]));
 
-      if (method === 'GET' && /^\/booking\/[\w-]+$/.test(path)) return await file(response, 'booking.html');
+      if (method === 'GET' && /^\/booking\/[\w-]+$/.test(path)) {
+        return await file(response, 'booking.html', 'text/html', { noIndex: true });
+      }
       const widgetPage = path.match(/^\/widgets\/([\w-]+)(?:\/(inline|popup))?$/);
       if (method === 'GET' && widgetPage) {
         const [, widgetId, widgetMode = 'hosted'] = widgetPage;
         widgets.published(widgetId, widgetMode);
         return await file(response, 'widget.html', 'text/html', { widgetMode });
       }
-      if (method === 'GET' && /^\/checkout-resume\/[\w-]+$/.test(path)) return await file(response, 'widget.html');
+      if (method === 'GET' && /^\/checkout-resume\/[\w-]+$/.test(path)) {
+        return await file(response, 'widget.html', 'text/html', { noIndex: true });
+      }
       const staffCheckoutPage = path.match(/^\/staff-checkout\/([\w-]+)$/);
       if (method === 'GET' && staffCheckoutPage) {
         booking.staffCheckout(staffCheckoutPage[1]);
-        return await file(response, 'staff-checkout.html');
+        return await file(response, 'staff-checkout.html', 'text/html', { noIndex: true });
       }
       if (method === 'GET' && path === '/') return await file(response, 'widget.html');
-      if (method === 'GET' && /^\/payment-simulator\/[\w-]+$/.test(path)) return await file(response, 'payment.html');
+      const paymentSimulatorPage = path.match(/^\/payment-simulator\/([\w-]+)$/);
+      if (method === 'GET' && paymentSimulatorPage) {
+        booking.checkSimulatorPayment(paymentSimulatorPage[1]);
+        return await file(response, 'payment.html');
+      }
       if (method === 'GET' && assets.has(path)) return await file(response, ...assets.get(path));
       json(response, 404, { error: 'Nie znaleziono strony.' });
     } catch (error) {

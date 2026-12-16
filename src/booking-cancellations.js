@@ -1,8 +1,11 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { amendedBooking } from './booking-amendments.js';
 import { cancellationRefund } from './cancellation-policy.js';
 import { OperationError } from './operation-error.js';
 import { renterItem, renterShop } from './renter-language.js';
+
+const tokenPattern = /^[A-Za-z0-9_-]{43}$/;
+const hashToken = (token) => createHash('sha256').update(token).digest('hex');
 
 export function openBookingCancellations(db, {
   policies, refunds, simulator, management, now, languageOf, itemsForBooking, allocationForBooking, canCancelBooking,
@@ -10,7 +13,7 @@ export function openBookingCancellations(db, {
   db.exec(`
     CREATE TABLE IF NOT EXISTS booking_links (
       booking_id TEXT PRIMARY KEY REFERENCES bookings(id),
-      token TEXT NOT NULL UNIQUE
+      token_hash TEXT NOT NULL UNIQUE
     ) STRICT;
     CREATE TABLE IF NOT EXISTS booking_cancellations (
       booking_id TEXT PRIMARY KEY REFERENCES bookings(id),
@@ -18,13 +21,25 @@ export function openBookingCancellations(db, {
       cancelled_at INTEGER NOT NULL
     ) STRICT;
   `);
-  const tokenByBooking = db.prepare('SELECT token FROM booking_links WHERE booking_id = ?');
-  const saveToken = db.prepare('INSERT INTO booking_links VALUES (?, ?) ON CONFLICT(booking_id) DO NOTHING');
+  const linkColumns = db.prepare('PRAGMA table_info(booking_links)').all().map((column) => column.name);
+  if (linkColumns.includes('token') && !linkColumns.includes('token_hash')) {
+    const legacy = db.prepare('SELECT booking_id, token FROM booking_links').all();
+    db.exec(`
+      DROP TABLE booking_links;
+      CREATE TABLE booking_links (
+        booking_id TEXT PRIMARY KEY REFERENCES bookings(id),
+        token_hash TEXT NOT NULL UNIQUE
+      ) STRICT;
+    `);
+    const insertMigrated = db.prepare('INSERT INTO booking_links (booking_id, token_hash) VALUES (?, ?)');
+    for (const row of legacy) insertMigrated.run(row.booking_id, hashToken(row.token));
+  }
+  const saveToken = db.prepare('INSERT INTO booking_links (booking_id, token_hash) VALUES (?, ?) ON CONFLICT(booking_id) DO NOTHING');
   const renterBooking = db.prepare(`
     SELECT b.id AS booking_id, b.payment_id, c.*, amended.state AS amendment_state FROM booking_links l
     JOIN bookings b ON b.id = l.booking_id JOIN checkouts c ON c.id = b.checkout_id
     LEFT JOIN booking_amendment_state amended ON amended.booking_id = b.id
-    WHERE l.token = ?
+    WHERE l.token_hash = ?
   `);
   const staffBooking = db.prepare(`
     SELECT b.id AS booking_id, b.payment_id, c.*, amended.state AS amendment_state FROM bookings b
@@ -125,16 +140,19 @@ export function openBookingCancellations(db, {
         approvedBy: refunds.getByKey(paymentId, 'whole-booking-cancellation')?.approvedBy,
       });
     },
-    privateUrl(bookingId) {
-      if (!tokenByBooking.get(bookingId)) saveToken.run(bookingId, randomUUID());
-      return '/booking/' + tokenByBooking.get(bookingId).token;
+    createPrivateUrl(bookingId) {
+      const token = randomBytes(32).toString('base64url');
+      saveToken.run(bookingId, hashToken(token));
+      return '/booking/' + token;
     },
     renterView(token) {
-      const booking = find(renterBooking, token);
+      if (!tokenPattern.test(token)) throw new OperationError(404, 'Nie znaleziono rezerwacji.');
+      const booking = find(renterBooking, hashToken(token));
       return view(booking, now(), languageOf(booking));
     },
     renterCancel(token, { expectedRefund }) {
-      return cancel(find(renterBooking, token), now(), 'renter', { expectedRefund });
+      if (!tokenPattern.test(token)) throw new OperationError(404, 'Nie znaleziono rezerwacji.');
+      return cancel(find(renterBooking, hashToken(token)), now(), 'renter', { expectedRefund });
     },
     partnerCancel(actor, id) {
       const booking = find(staffBooking, id);

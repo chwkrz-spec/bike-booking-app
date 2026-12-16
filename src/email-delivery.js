@@ -62,7 +62,24 @@ export function createResendDelivery({ apiKey, account, recipient, sender, fetch
   };
 }
 
-export function openEmailOutbox(db, { delivery, origin, now, eligible = () => true, firstAttempt: onFirstAttempt = () => null }) {
+function redactOutboxText(text) {
+  return text.replace(/\/(booking|checkout-resume|staff-checkout)\/[A-Za-z0-9_-]+/g, '/$1/[redacted]');
+}
+
+function redactPayload(payload) {
+  try {
+    const parsed = JSON.parse(payload);
+    if (parsed && typeof parsed.text === 'string') {
+      parsed.text = redactOutboxText(parsed.text);
+      return JSON.stringify(parsed);
+    }
+  } catch {
+    // Fallback to raw replacement if payload is not JSON.
+  }
+  return redactOutboxText(payload);
+}
+
+export function openEmailOutbox(db, { delivery, origin, now, eligible = () => true, deliverable = () => true, firstAttempt: onFirstAttempt = () => null }) {
   db.exec(`CREATE TABLE IF NOT EXISTS email_outbox (
     booking_id TEXT PRIMARY KEY REFERENCES bookings(id), payload TEXT NOT NULL,
     useful_until INTEGER NOT NULL, state TEXT NOT NULL, provider TEXT, account TEXT,
@@ -93,14 +110,15 @@ export function openEmailOutbox(db, { delivery, origin, now, eligible = () => tr
   const recover = db.prepare("UPDATE email_outbox SET state = 'unknown', claim_token = NULL, claim_until = NULL WHERE state = 'sending' AND (claim_until IS NULL OR claim_until <= ?)");
 
   const byBooking = db.prepare('SELECT * FROM email_outbox WHERE booking_id = ?');
-  const cancelUnattempted = db.prepare("UPDATE email_outbox SET state = 'cancelled' WHERE booking_id = ? AND attempted_at IS NULL");
+  const cancelUnattempted = db.prepare("UPDATE email_outbox SET state = 'cancelled', payload = ? WHERE booking_id = ? AND attempted_at IS NULL");
   const setUsefulUntil = db.prepare('UPDATE email_outbox SET useful_until = ? WHERE booking_id = ?');
   const bindPayload = db.prepare('UPDATE email_outbox SET payload = ? WHERE booking_id = ?');
-  const finish = db.prepare("UPDATE email_outbox SET state = ?, reference = ?, claim_token = NULL, claim_until = NULL WHERE booking_id = ? AND state = 'sending' AND claim_token = ?");
-  const accepted = db.prepare("UPDATE email_outbox SET state = 'accepted', reference = ?, claim_token = NULL, claim_until = NULL WHERE booking_id = ? AND state IN ('sending', 'unknown')");
+  const finish = db.prepare("UPDATE email_outbox SET state = ?, reference = ?, payload = ?, claim_token = NULL, claim_until = NULL WHERE booking_id = ? AND state = 'sending' AND claim_token = ?");
+  const accepted = db.prepare("UPDATE email_outbox SET state = 'accepted', reference = ?, payload = ? WHERE booking_id = ? AND state IN ('sending', 'unknown')");
   const update = db.prepare('UPDATE email_outbox SET state = ?, provider = ?, account = ?, attempted_at = ?, reference = ?, retry_until = ?, claim_token = ?, claim_until = ? WHERE booking_id = ?');
   const review = db.prepare("SELECT payload, provider, attempted_at FROM email_outbox WHERE state = 'unknown' ORDER BY rowid");
-  const accept = db.prepare("UPDATE email_outbox SET state = 'accepted', reference = ? WHERE json_extract(payload, '$.key') = ? AND state = 'unknown'");
+  const byUnknownKey = db.prepare("SELECT booking_id, payload FROM email_outbox WHERE json_extract(payload, '$.key') = ? AND state = 'unknown'");
+  const accept = db.prepare("UPDATE email_outbox SET state = 'accepted', reference = ?, payload = ? WHERE booking_id = ? AND state = 'unknown'");
   let running;
   return {
     review() {
@@ -108,7 +126,9 @@ export function openEmailOutbox(db, { delivery, origin, now, eligible = () => tr
       return review.all().map(row => ({ messageId: JSON.parse(row.payload).key, provider: row.provider, attemptedAt: row.attempted_at }));
     },
     accept(messageId, evidence) {
-      return accept.run(evidence, messageId).changes === 1;
+      const row = byUnknownKey.get(messageId);
+      if (!row) return false;
+      return accept.run(evidence, redactPayload(row.payload), row.booking_id).changes === 1;
     },
     enqueue({ bookingId, recipient, subject, content, usefulUntil }) {
       if (!delivery) return;
@@ -147,7 +167,11 @@ export function openEmailOutbox(db, { delivery, origin, now, eligible = () => tr
               continue;
             }
             if (!eligible(message.key)) {
-              cancelUnattempted.run(row.booking_id);
+              cancelUnattempted.run(redactPayload(row.payload), row.booking_id);
+              db.exec('COMMIT');
+              continue;
+            }
+            if (!deliverable(message.key, delivery)) {
               db.exec('COMMIT');
               continue;
             }
@@ -166,8 +190,13 @@ export function openEmailOutbox(db, { delivery, origin, now, eligible = () => tr
           let result;
           try { result = await delivery.send(message); } catch { result = { status: 'unknown' }; }
           const state = ['accepted', 'temporary', 'rejected', 'unknown'].includes(result?.status) ? result.status : 'unknown';
-          if (state === 'accepted' && result?.reference) accepted.run(result.reference, candidate.booking_id);
-          else finish.run(state === 'accepted' || hadUnknown ? 'unknown' : state, result?.reference ?? null, candidate.booking_id, token);
+          if (state === 'accepted' && result?.reference) {
+            accepted.run(result.reference, redactPayload(JSON.stringify(message)), candidate.booking_id);
+          } else {
+            const nextState = state === 'accepted' || hadUnknown ? 'unknown' : state;
+            const nextPayload = nextState === 'rejected' ? redactPayload(JSON.stringify(message)) : JSON.stringify(message);
+            finish.run(nextState, result?.reference ?? null, nextPayload, candidate.booking_id, token);
+          }
         }
       })().finally(() => { running = undefined; });
       return running;
