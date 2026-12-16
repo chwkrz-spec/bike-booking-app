@@ -21,9 +21,15 @@ Przez istniejące funkcje aplikacji sprawdzimy też pełny zwrot i zmianę rezer
 
 ## Uruchomienie lokalne
 
-1. W środowisku testowym Stripe Connect przygotuj polskie konto połączone, gotowe do pobierania płatności kartą. Sprawdź dostępność BLIKA po obu stronach. Użyj wyłącznie danych fikcyjnych.
-2. W osobnym terminalu zaloguj [Stripe CLI](https://docs.stripe.com/stripe-cli) do tego samego środowiska poleceniem `stripe login`. Uruchom `stripe listen --forward-connect-to http://127.0.0.1:3000/api/stripe/webhook`. Pozostaw proces uruchomiony. Użyj sekretu tego nasłuchu, nie sekretu innego punktu odbioru.
-3. W katalogu roboczym gałęzi `codex/stripe-connect` utwórz lokalny `.env`. Nie kopiuj ustawień wysyłki poczty ani bazy pilota. Ustaw poniższe zmienne.
+1. W tym samym środowisku testowym Stripe Connect sprawdź, czy fikcyjna wypożyczalnia ma kraj `PL`, aktywne uprawnienie `card_payments` i włączone obciążenia (`charges_enabled`). Sprawdź `blik_payments` platformy i konta połączonego. Jeśli któreś z uprawnień BLIKA nie jest aktywne, ustaw `STRIPE_BLIK=0` i przejdź próbę kartą. [Uprawnienia kont Stripe Connect](https://docs.stripe.com/connect/account-capabilities)
+2. W osobnym terminalu zaloguj [Stripe CLI](https://docs.stripe.com/stripe-cli) do tego samego środowiska poleceniem `stripe login`. Uruchom polecenie poniżej i pozostaw proces uruchomiony. Sekret podpisu z tego nasłuchu wprowadź lokalnie jako `STRIPE_WEBHOOK_SECRET`.
+
+   ```sh
+   stripe listen --events checkout.session.completed,checkout.session.async_payment_succeeded \
+     --forward-connect-to http://127.0.0.1:3036/api/stripe/webhook
+   ```
+
+3. W lokalnym pliku `.env` przeznaczonym dla tej próby ustaw poniższe zmienne.
 
 | Zmienna | Wartość |
 | --- | --- |
@@ -33,8 +39,16 @@ Przez istniejące funkcje aplikacji sprawdzimy też pełny zwrot i zmianę rezer
 | `STRIPE_WEBHOOK_SECRET` | Sekret z nasłuchu Stripe CLI zaczynający się od `whsec_` |
 | `STRIPE_BLIK` | `1` po aktywacji BLIKA, w pozostałych przypadkach `0` |
 
-4. W tym samym katalogu uruchom `node --env-file=.env src/server.js` w Node.js 24. Bez nadpisywania ustawień aplikacja tworzy bazę `stripe-sandbox.sqlite`. Zaloguj się do [panelu obsługi](http://127.0.0.1:3000/staff) jako `obsluga` z hasłem z terminala. Ustaw stawkę godzinową roweru na 100 zł bez tańszych stawek alternatywnych i ustaw 40% zwrotu przy późnym anulowaniu z granicą 24 godzin.
-5. Otwórz [widżet](http://127.0.0.1:3000/). Wybierz godzinę wynajmu z odbiorem za mniej niż dobę i sprawdź kwotę przed zapłatą. Użyj [karty testowej Stripe](https://docs.stripe.com/testing) `4242 4242 4242 4242`, przyszłej daty i trzycyfrowego kodu. Wróć do okna widżetu i otwórz prywatny link zarządzania rezerwacją. Anuluj, sprawdź wynik oraz prowizję w Stripe. Powtórz próbę z linkiem obsługi i dostępnymi metodami.
+4. W katalogu roboczym gałęzi `codex/stripe-connect` uruchom aplikację w Node.js 24. Polecenia tworzą bazę w katalogu przeznaczonym dla tej próby. Do zachowania danych między uruchomieniami użyj ponownie tej samej ścieżki.
+
+   ```sh
+   sandbox_dir="$(mktemp -d "${TMPDIR:-/tmp}/bike-stripe-sandbox.XXXXXX")"
+   PORT=3036 BOOKING_DATABASE="$sandbox_dir/stripe-sandbox.sqlite" node --env-file=.env src/server.js
+   ```
+
+   Zaloguj się do [panelu obsługi](http://127.0.0.1:3036/staff) jako `obsluga` z hasłem z terminala. Ustaw stawkę godzinową roweru na 100 zł bez tańszych stawek alternatywnych i ustaw 40% zwrotu przy późnym anulowaniu z granicą 24 godzin.
+
+5. Otwórz [widżet](http://127.0.0.1:3036/). Wybierz godzinę wynajmu z odbiorem za mniej niż dobę i sprawdź kwotę przed zapłatą. Użyj [karty testowej Stripe](https://docs.stripe.com/testing) `4242 4242 4242 4242`, przyszłej daty i trzycyfrowego kodu. Sprawdź, czy Stripe CLI pokazał powiadomienie konta połączonego i odpowiedź HTTP 200 aplikacji. Wróć do okna widżetu i otwórz prywatny link zarządzania rezerwacją. Anuluj, sprawdź wynik oraz prowizję w Stripe. Powtórz próbę z linkiem obsługi i dostępnymi metodami.
 6. W panelu Stripe porównaj zapisy transakcji na koncie platformy i wypożyczalni, w tym rzeczywiste obciążenie za obsługę płatności. Samo naliczenie prowizji 5% nie potwierdza, kto poniósł opłatę. W razie braku danych pozostaw tę kwestię otwartą.
 
 Zmiana `PAYMENT_PROVIDER` na `simulator` przy zachowaniu pozostałych ustawień i tej samej bazy dotyczy nowych prób. Zachowaj nasłuch i konfigurację Stripe do rozliczenia wcześniejszych płatności. Przy nieznanym wyniku zwrotu przez 23 godziny aplikacja wstrzymuje automatyczne ponowienie zlecenia. Przed dalszym działaniem sprawdź identyfikator żądania w metadanych zwrotu w panelu Stripe.
