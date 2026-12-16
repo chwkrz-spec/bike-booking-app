@@ -274,3 +274,11 @@ test('Nieudany pełny zwrot Stripe jest widoczny w historii i nie zwiększa zwro
   const { body: { finances } } = await app.request('/api/staff/owner-dashboard?shopId=warszawa-demo', { headers: staff });
   assert.deepEqual(finances, { collected: 10000, refunded: 0, currency: 'PLN' });
 });
+
+test('Stripe Checkout zachowuje język rezerwacji i nazwę usługi', async t => {
+  for (const [language, title] of [['en', 'Equipment booking'], ['pl', 'Rezerwacja sprzętu']]) {
+    const { calls } = await fixture(t, false, undefined, { language });
+    assert.equal(calls[0].body.get('locale'), language);
+    assert.equal(calls[0].body.get('line_items[0][price_data][product_data][name]'), title);
+  }
+});

@@ -46,8 +46,9 @@ export function openStripe(db, settings, now, accept, resolve) {
     return result;
   }
 
-  const find = db.prepare(`SELECT p.*, c.total, c.deadline, c.status AS stage
-    FROM payments p JOIN checkouts c ON p.checkout_id=c.id WHERE p.id=? AND p.provider='stripe'`);
+  const find = db.prepare(`SELECT p.*, c.total, c.deadline, c.status AS stage, COALESCE(l.language, 'pl') AS locale
+    FROM payments p JOIN checkouts c ON p.checkout_id=c.id
+    LEFT JOIN checkout_languages l ON l.checkout_id=c.id WHERE p.id=? AND p.provider='stripe'`);
   function verify(p, session) {
     if (!p || !session.id?.startsWith('cs_test_') || session.livemode !== false ||
         session.client_reference_id !== p.id || session.currency !== 'pln' ||
@@ -61,11 +62,11 @@ export function openStripe(db, settings, now, accept, resolve) {
     if (p.session_id) return p.session_url;
     const back = origin + '/stripe/result/' + id;
     const params = {
-      mode: 'payment', client_reference_id: id, success_url: back, cancel_url: back + '?cancel=1',
+      mode: 'payment', locale: p.locale, client_reference_id: id, success_url: back, cancel_url: back + '?cancel=1',
       'payment_method_types[0]': 'card', ...(p.blik && { 'payment_method_types[1]': 'blik' }),
       'line_items[0][price_data][currency]': 'pln',
       'line_items[0][price_data][unit_amount]': p.total,
-      'line_items[0][price_data][product_data][name]': 'Rezerwacja sprzętu',
+      'line_items[0][price_data][product_data][name]': p.locale === 'en' ? 'Equipment booking' : 'Rezerwacja sprzętu',
       'line_items[0][quantity]': 1,
       'payment_intent_data[application_fee_amount]': commission(p.total),
     };

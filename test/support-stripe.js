@@ -65,7 +65,7 @@ export async function stripeHarness(t, { assisted = false, databasePath } = {}) 
   }
 }
 
-export async function stripeFixture(t, assisted = false, databasePath, { hourlyRate = 10000, accessoryRate } = {}) {
+export async function stripeFixture(t, assisted = false, databasePath, { hourlyRate = 10000, accessoryRate, language = 'pl' } = {}) {
   const { app, notify, calls, stripe, refundStatuses, advance, settle, network } = await stripeHarness(t, { assisted, databasePath });
   const shop = '/api/staff/shops/warszawa-demo';
   await post(app, shop + '/catalog', { id: 'rower-turystyczny', kind: 'bike', name: 'Rower turystyczny',
@@ -74,6 +74,10 @@ export async function stripeFixture(t, assisted = false, databasePath, { hourlyR
     freeCancellationMinutes: 1440, lateRefundPercent: 40, noShowGraceMinutes: 45,
   }, staff);
   const selection = app.selection((await app.request('/api/offer')).body);
+  if (language === 'en') {
+    await post(app, shop + '/renter-copy', { termsEn: 'Return the equipment on time.' }, staff);
+    selection.language = language;
+  }
   if (accessoryRate !== undefined) {
     await post(app, shop + '/catalog', { id: 'kask', kind: 'accessory', name: 'Kask', bookingRate: accessoryRate }, staff);
     selection.items = [{ itemId: selection.categoryId, quantity: 1 }, { itemId: 'kask', quantity: 2 }];

@@ -12,4 +12,4 @@ Uruchom `node --test test/stripe-reliability.test.js test/stripe.test.js`. Aplik
 
 Powtórz oba kanały według [instrukcji](stripe-connect-sandbox.md). Zamknij stronę po zapłacie, opóźnij dostarczenie powiadomienia do czasu po terminie i uruchom ponownie aplikację. Porównaj stan rezerwacji, liczbę dostarczonych wiadomości oraz zwroty w panelu Stripe przed ponowieniem zdarzenia i po nim. Sprawdź również odmowę, ponowienie płatności i zamknięcie nieopłaconych sesji. Zapisz wyniki osobno dla karty i dostępnego BLIKA.
 
-Próby lokalne nie potwierdzają dostarczenia e-maili ani rozliczeń operatora. Jeżeli zamknięta sesja w chwili odczytu nadal oczekuje na płatność, późniejszy sukces wymaga powiadomienia od Stripe.
+Próby lokalne nie potwierdzają dostarczenia e-maili ani rozliczeń operatora. Jeśli po terminie sesja nadal oczekuje na płatność lub Stripe nie odpowiada, aplikacja ponawia odczyt. Link do dokończenia rezerwacji czeka na wynik. Sukces może potwierdzić kolejny odczyt lub podpisane powiadomienie. Ponowny wybór jest możliwy po potwierdzonym wygaśnięciu nieopłaconej sesji lub ostatecznej odmowie płatności.
