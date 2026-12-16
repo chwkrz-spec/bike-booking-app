@@ -1,9 +1,7 @@
-import { createHash, randomBytes } from 'node:crypto';
 import { OperationError } from './operation-error.js';
+import { generateToken, hashToken, tokenPattern } from './tokens.js';
 
 const linkLifetime = 24 * 60 * 60 * 1000;
-const tokenPattern = /^[A-Za-z0-9_-]{43}$/;
-const hashToken = (token) => createHash('sha256').update(token).digest('hex');
 const missingLink = () => new OperationError(404, 'Nie znaleziono linku do dokończenia rezerwacji.');
 
 function draftFrom(input, bikeCount) {
@@ -108,7 +106,7 @@ export function openCheckoutResumes(db, languageOf) {
         const requestKey = 'expiry:' + row.checkout_id;
         if (selectMessage.get(row.session_id, requestKey)) continue;
         const draft = JSON.parse(row.draft);
-        const token = randomBytes(32).toString('base64url');
+        const token = generateToken();
         const resumeUrl = '/checkout-resume/' + token;
         const expires_at = time + linkLifetime;
         insertMessage.run(hashToken(token), row.session_id, requestKey, draft.email, expires_at, isDemoShop(row.shop_id) ? resumeUrl : null);

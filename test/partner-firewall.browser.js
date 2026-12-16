@@ -86,9 +86,23 @@ test('Widżet prawdziwego Partnera ukrywa kontrolki symulatora i realizuje wznow
   await page.getByLabel('Uczestnik 1', { exact: true }).fill('177');
   await page.locator('#accept-terms').check();
   await page.locator('#request-resume-link').check();
+  assert.equal(await page.getByText('Symulator płatności otworzy się w osobnym oknie.').isVisible(), false);
+
+  let popupOpened = false;
+  page.on('popup', () => { popupOpened = true; });
+  await page.evaluate(() => {
+    window.__windowOpenCalls = 0;
+    const originalOpen = window.open;
+    window.open = (...args) => {
+      window.__windowOpenCalls += 1;
+      return originalOpen.apply(window, args);
+    };
+  });
 
   await page.getByRole('button', { name: 'Przejdź do płatności' }).click();
   await page.locator('#payment-pending').waitFor();
+  assert.equal(popupOpened, false);
+  assert.equal(await page.evaluate(() => window.__windowOpenCalls), 0);
   assert.equal(await page.locator('#reopen-payment').isVisible(), false);
   await page.getByText('Płatność oczekuje na potwierdzenie.').waitFor();
 
@@ -110,11 +124,25 @@ test('Widżet prawdziwego Partnera ukrywa kontrolki symulatora i realizuje wznow
   await resumed.goto(`${app.origin}/checkout-resume/${resumeToken}`);
   await resumed.getByRole('button', { name: 'Potwierdź aktualny wybór' }).click();
   await resumed.locator('#accept-terms').check();
+  assert.equal(await resumed.getByText('Symulator płatności otworzy się w osobnym oknie.').isVisible(), false);
+
+  let resumedPopupOpened = false;
+  resumed.on('popup', () => { resumedPopupOpened = true; });
+  await resumed.evaluate(() => {
+    window.__windowOpenCalls = 0;
+    const originalOpen = window.open;
+    window.open = (...args) => {
+      window.__windowOpenCalls += 1;
+      return originalOpen.apply(window, args);
+    };
+  });
 
   const [paymentResponse] = await Promise.all([
     resumed.waitForResponse((res) => /\/api\/checkouts\/[^/]+\/payment$/.test(res.url()) && res.request().method() === 'POST'),
     resumed.getByRole('button', { name: 'Przejdź do płatności' }).click(),
   ]);
+  assert.equal(resumedPopupOpened, false);
+  assert.equal(await resumed.evaluate(() => window.__windowOpenCalls), 0);
   const paymentBody = await paymentResponse.json();
   assert.equal(paymentBody.paymentUrl, undefined);
   assert.ok(paymentBody.paymentId);

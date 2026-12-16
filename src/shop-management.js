@@ -1,7 +1,8 @@
-import { createHash, randomBytes, randomUUID, scryptSync, timingSafeEqual } from 'node:crypto';
+import { randomBytes, randomUUID, scryptSync, timingSafeEqual } from 'node:crypto';
 import { openAuditLog, safeAuditIdentifier } from './audit-log.js';
 import { equipment, shop } from './catalog.js';
 import { OperationError } from './operation-error.js';
+import { generateToken, hashToken, tokenPattern } from './tokens.js';
 
 const demoPartnerId = 'demo';
 const identifier = /^[a-z0-9-]{3,50}$/;
@@ -88,6 +89,13 @@ function equipmentItem({ name, kind, hourlyRate, dayRate = null, fullDayRate = n
 
 function requireOwner(actor) {
   if (actor.role !== 'owner') throw forbidden();
+}
+
+function validatePartnerId(partnerId) {
+  if (typeof partnerId !== 'string' || !identifier.test(partnerId)) {
+    throw new OperationError(400, 'Podaj prawidłowy identyfikator wypożyczalni (3–50 małych liter, cyfr lub myślników).');
+  }
+  return partnerId;
 }
 
 function validateUsername(username) {
@@ -429,8 +437,8 @@ export function openShopManagement(db, { staffPassword, demoOwners = [], transac
       const created = runTransaction(() => {
         const current = accountFor(partnerId, username);
         if (!current || current.row.disabled) return null;
-        const token = randomBytes(32).toString('base64url');
-        const tokenHash = createHash('sha256').update(token).digest('hex');
+        const token = generateToken();
+        const tokenHash = hashToken(token);
         const createdAt = now();
         insertSession.run(tokenHash, partnerId, username, current.role, createdAt, createdAt + sessionTtlMs);
         audit.record({
@@ -450,8 +458,8 @@ export function openShopManagement(db, { staffPassword, demoOwners = [], transac
       return created;
     },
     authenticateSession(token) {
-      if (typeof token !== 'string' || !token) return null;
-      const tokenHash = createHash('sha256').update(token).digest('hex');
+      if (typeof token !== 'string' || !tokenPattern.test(token)) return null;
+      const tokenHash = hashToken(token);
       const session = selectSession.get(tokenHash);
       if (!session) return null;
       if (session.expires_at <= now()) {
@@ -470,8 +478,8 @@ export function openShopManagement(db, { staffPassword, demoOwners = [], transac
       return { partnerId: session.partner_id, username: session.username, role: session.role };
     },
     logoutSession(token, { ip = null } = {}) {
-      if (typeof token !== 'string' || !token) return false;
-      const tokenHash = createHash('sha256').update(token).digest('hex');
+      if (typeof token !== 'string' || !tokenPattern.test(token)) return false;
+      const tokenHash = hashToken(token);
       return runTransaction(() => {
         const session = selectSession.get(tokenHash);
         if (!session) return false;
@@ -714,9 +722,7 @@ export function openShopManagement(db, { staffPassword, demoOwners = [], transac
       return { username, disabled: result.disabled, sessionsRevoked: result.sessionsRevoked };
     },
     upsertPartner({ partnerId, legalName, address, nip }) {
-      if (typeof partnerId !== 'string' || !identifier.test(partnerId)) {
-        throw new OperationError(400, 'Podaj prawidłowy identyfikator wypożyczalni (3–50 małych liter, cyfr lub myślników).');
-      }
+      validatePartnerId(partnerId);
       const patch = Object.fromEntries(
         Object.entries({ legalName, address, nip }).filter(([, value]) => value !== undefined),
       );
@@ -740,9 +746,7 @@ export function openShopManagement(db, { staffPassword, demoOwners = [], transac
       });
     },
     addOwner({ partnerId, username, password }) {
-      if (typeof partnerId !== 'string' || !identifier.test(partnerId)) {
-        throw new OperationError(400, 'Podaj prawidłowy identyfikator wypożyczalni.');
-      }
+      validatePartnerId(partnerId);
       validateUsername(username);
       validatePassword(password);
       return runTransaction(() => {
@@ -766,9 +770,7 @@ export function openShopManagement(db, { staffPassword, demoOwners = [], transac
       });
     },
     resetOwnerPassword({ partnerId, username, password }) {
-      if (typeof partnerId !== 'string' || !identifier.test(partnerId)) {
-        throw new OperationError(400, 'Podaj prawidłowy identyfikator wypożyczalni.');
-      }
+      validatePartnerId(partnerId);
       validateUsername(username);
       return resetAccountPassword(
         selectOwner, updateOwnerPassword, () => new OperationError(404, 'Nie znaleziono konta właściciela.'),
@@ -777,9 +779,7 @@ export function openShopManagement(db, { staffPassword, demoOwners = [], transac
       );
     },
     setOwnerDisabled({ partnerId, username, disabled }) {
-      if (typeof partnerId !== 'string' || !identifier.test(partnerId)) {
-        throw new OperationError(400, 'Podaj prawidłowy identyfikator wypożyczalni.');
-      }
+      validatePartnerId(partnerId);
       validateUsername(username);
       return setAccountDisabled(
         selectOwner, updateOwnerDisabled, () => new OperationError(404, 'Nie znaleziono konta właściciela.'),
