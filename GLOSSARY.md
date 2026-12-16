@@ -58,4 +58,13 @@ A price for up to 24 elapsed hours of rental time, which can span two local cale
 The Partner-branded booking form that lets Renters choose a Shop or opens the offer for a specific Shop. It can be embedded on a website or opened through a hosted link.
 
 **Owner Dashboard (Panel właściciela)**:
-The Partner owner's view of results across their business, with a filter for an individual Shop.
+The Partner Owner's view of results across their business, with a filter for an individual Shop.
+
+**Partner Owner (Właściciel wypożyczalni)**:
+A person authorized to manage a Partner's business-wide settings, Shops, Staff Members, and Owner Dashboard.
+
+**Staff Member (Pracownik obsługi)**:
+A person given credentials by a Partner Owner to manage bookings and stock at assigned Shops, optionally with permission to approve refunds.
+
+**Platform Operator (Operator platformy)**:
+The administrator of the booking platform who onboards Partners and oversees system-wide operations.
