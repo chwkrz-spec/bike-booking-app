@@ -1,22 +1,11 @@
 import assert from 'node:assert/strict';
-import { createHmac } from 'node:crypto';
 import { test } from 'node:test';
 import { chromium } from 'playwright';
-import { startTestApp, staffAuthorization } from './support.js';
-import { account, secret, date } from './support-stripe.js';
+import { staffAuthorization } from './support.js';
+import { stripeHarness } from './support-stripe.js';
 
 test('Widżet potwierdza rezerwację 100 PLN tylko po zweryfikowanym zdarzeniu Stripe', async t => {
-  let session, params;
-  const stripe = { active: true, account, key: 'sk_test_fixture', secret, blik: false, origin: 'http://127.0.0.1:3000',
-    async transport(url, { headers, body }) {
-      assert.equal(headers['Stripe-Account'], account);
-      params = body;
-      session = { id: 'cs_test_widget', url: 'https://checkout.stripe.com/c/pay/test', livemode: false,
-        status: 'open', currency: 'pln', client_reference_id: body.get('client_reference_id'),
-        amount_total: Number(body.get('line_items[0][price_data][unit_amount]')) };
-      return Response.json(session);
-    } };
-  const app = await startTestApp(t, { stripe, date });
+  const { app, calls, notify } = await stripeHarness(t);
   const post = (path, body) => app.request(path, { method: 'POST', body, headers: { Authorization: staffAuthorization } });
   await post('/api/staff/shops/warszawa-demo/catalog', { id: 'rower-turystyczny', kind: 'bike', name: 'Rower turystyczny', hourlyRate: 10000, dayRate: null, fullDayRate: null });
   await post('/api/staff/cancellation-policy', { freeCancellationMinutes: 1440, lateRefundPercent: 40, noShowGraceMinutes: 45 });
@@ -37,15 +26,13 @@ test('Widżet potwierdza rezerwację 100 PLN tylko po zweryfikowanym zdarzeniu S
   await page.locator('#accept-terms').check();
   const [popup] = await Promise.all([page.waitForEvent('popup'), page.getByRole('button', { name: 'Przejdź do płatności' }).click()]);
   await popup.waitForURL('https://checkout.stripe.com/c/pay/test');
-  assert.equal(session.amount_total, 10000);
+  assert.equal(calls.length, 1);
+  const params = calls[0].body;
+  assert.equal(params.get('line_items[0][price_data][unit_amount]'), '10000');
   assert.equal(params.get('payment_intent_data[application_fee_amount]'), '500');
   await popup.goto(params.get('success_url').replace('http://127.0.0.1:3000', app.origin));
   await popup.getByText('Czekamy na potwierdzenie płatności.').waitFor();
-  assert.equal((await app.request('/stripe/status/' + session.client_reference_id)).body.status, 'payment');
-  const body = { account, type: 'checkout.session.completed', livemode: false, data: { object: { ...session, payment_status: 'paid', payment_intent: 'pi_demo' } } };
-  const ts = Date.parse(date) / 1000;
-  const signature = createHmac('sha256', secret).update(ts + '.' + JSON.stringify(body)).digest('hex');
-  const notify = () => app.request('/api/stripe/webhook', { method: 'POST', body, headers: { 'stripe-signature': 't=' + ts + ',v1=' + signature } });
+  assert.equal((await app.request('/stripe/status/' + params.get('client_reference_id'))).body.status, 'payment');
   assert.equal((await notify()).status, 200);
   assert.equal((await notify()).status, 200);
   await page.getByRole('heading', { name: 'Rezerwacja potwierdzona' }).waitFor();
