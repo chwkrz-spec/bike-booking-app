@@ -18,6 +18,7 @@ const policyForm = get('cancellation-policy');
 const policyPath = '/api/staff/cancellation-policy';
 const bookingStatus = { confirmed: 'Potwierdzona', cancelled: 'Anulowana', no_show: 'No-Show' };
 const assignmentForm = get('assignment');
+const resetMemberForm = get('reset-member-password');
 const loginForm = get('login-form');
 const boundForms = new WeakSet();
 let owner;
@@ -172,8 +173,36 @@ function assignmentState() {
 async function refreshMembers(selected) {
   members = await request('/api/staff/members');
   const memberSelect = get('assignment-member');
-  memberSelect.replaceChildren(...members.map(({ username }) => new Option(username, username)));
-  if (selected) memberSelect.value = selected;
+  const resetSelect = get('reset-member');
+  for (const select of [memberSelect, resetSelect]) {
+    select.replaceChildren(...members.map(({ username }) => new Option(username, username)));
+    if (selected) select.value = selected;
+  }
+  const rows = get('member-rows');
+  rows.replaceChildren();
+  for (const { username, disabled } of members) {
+    const row = rows.insertRow();
+    const nameCell = document.createElement('th');
+    nameCell.scope = 'row';
+    nameCell.textContent = username;
+    row.append(nameCell);
+    cell(row, disabled ? 'Dezaktywowany' : 'Aktywny');
+    const actionCell = row.insertCell();
+    const form = document.createElement('form');
+    const button = document.createElement('button');
+    button.type = 'submit';
+    button.className = 'secondary';
+    button.textContent = disabled ? 'Aktywuj' : 'Dezaktywuj';
+    form.append(button);
+    actionCell.append(form);
+    saves(form, async () => {
+      await request('/api/staff/members/' + username + '/status', { disabled: !disabled });
+      await refreshMembers(username);
+      return disabled ? 'Aktywowano konto pracownika.' : 'Dezaktywowano konto pracownika.';
+    });
+  }
+  get('member-table-container').hidden = members.length === 0;
+  resetMemberForm.hidden = members.length === 0;
   assignmentForm.hidden = members.length === 0 || shopSelect.options.length === 0;
   assignmentState();
 }
@@ -262,6 +291,13 @@ saves(get('create-member'), async () => {
   await refreshMembers(username);
   return 'Dodano pracownika.';
 });
+saves(resetMemberForm, async () => {
+  const { username, password } = formValues(resetMemberForm);
+  await request('/api/staff/members/' + username + '/password', { password });
+  resetMemberForm.reset();
+  get('reset-member').value = username;
+  return 'Zresetowano hasło pracownika.';
+});
 saves(assignmentForm, async () => {
   const { username, shopId, assigned, canRefund } = assignmentForm.elements;
   await request('/api/staff/members/' + username.value + '/assignments', {
@@ -287,8 +323,11 @@ function clearSession() {
   for (const id of [
     'bookings-card', 'assisted-booking', 'shop-admin', 'owner-schedule', 'owner-catalog',
     'partner-admin', 'policy-admin', 'widgets-admin', 'member-admin', 'owner-dashboard-link',
+    'member-table-container', 'reset-member-password',
   ]) get(id).hidden = true;
   get('reservations').replaceChildren();
+  get('member-rows').replaceChildren();
+  resetMemberForm.reset();
   shopSelect.replaceChildren();
   get('error').hidden = true;
   get('saved').hidden = true;

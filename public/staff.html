@@ -202,10 +202,30 @@
       <h2 id="member-title">Pracownicy</h2>
       <form id="create-member">
         <label for="member-login">Login pracownika</label>
-        <input id="member-login" name="username" required minlength="3" maxlength="50" autocomplete="off">
+        <input id="member-login" name="username" required minlength="3" maxlength="50" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false">
         <label for="member-password">Hasło początkowe</label>
         <input id="member-password" name="password" required minlength="12" maxlength="128" autocomplete="new-password" type="password">
         <button type="submit">Dodaj pracownika</button>
+      </form>
+      <div class="table-container" id="member-table-container" tabindex="0" role="region" aria-labelledby="member-table-caption" hidden>
+        <table>
+          <caption id="member-table-caption" class="sr-only">Konta pracowników</caption>
+          <thead>
+            <tr>
+              <th scope="col">Login</th>
+              <th scope="col">Status</th>
+              <th scope="col">Akcje</th>
+            </tr>
+          </thead>
+          <tbody id="member-rows"></tbody>
+        </table>
+      </div>
+      <form id="reset-member-password" hidden>
+        <label for="reset-member">Pracownik do resetu hasła</label>
+        <select id="reset-member" name="username" required></select>
+        <label for="member-new-password">Nowe hasło pracownika</label>
+        <input id="member-new-password" name="password" required minlength="12" maxlength="128" autocomplete="new-password" type="password">
+        <button type="submit" class="secondary">Zresetuj hasło</button>
       </form>
       <form id="assignment" hidden>
         <label for="assignment-member">Pracownik</label>
