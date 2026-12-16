@@ -22,6 +22,12 @@ function display(booking) {
   get('cancel-booking').hidden = !booking.canCancel;
   get('refund-explanation').hidden = booking.cancellationRefund === undefined;
   get('refund-label').textContent = booking.canCancel ? t('Zwrot przy anulowaniu teraz', 'Refund if you cancel now') : t('Zwrot przedpłaty', 'Prepayment refund');
+  if (booking.refundStatus) {
+    const labels = { pending: t('Zwrot oczekuje', 'Refund pending'), completed: t('Zwrot zakończony', 'Refund completed'),
+      failed: t('Zwrot nieudany. Skontaktuj się z wypożyczalnią.', 'Refund failed. Contact the shop.') };
+    get('refund-label').textContent = labels[booking.refundStatus];
+    if (booking.refundStatus === 'pending') setTimeout(() => request(path).then(display).catch(showError), 5000);
+  }
   if (booking.cancellationRefund !== undefined) {
     get('refund-total').textContent = formatAmount(booking.cancellationRefund, booking.currency);
   }

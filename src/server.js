@@ -3,6 +3,7 @@ import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { pathToFileURL } from 'node:url';
+import { stripeSettings } from './stripe.js';
 import { openBooking } from './booking.js';
 import { OperationError } from './operation-error.js';
 
@@ -78,8 +79,9 @@ export function createApp({
   emailDelivery,
   publicOrigin,
   operatorToken,
+  stripe,
 } = {}) {
-  const booking = openBooking({ databasePath, now, staffPassword, demoOwners, emailDelivery, publicOrigin });
+  const booking = openBooking({ databasePath, now, staffPassword, demoOwners, emailDelivery, publicOrigin, stripe });
   const { management, widgets } = booking;
 
   const server = createServer(async (request, response) => {
@@ -244,6 +246,30 @@ export function createApp({
       if (method === 'GET' && confirmation) return json(response, 200, booking.confirmation(confirmation[1]));
       const paymentFailure = path.match(/^\/api\/checkouts\/([\w-]+)\/payment-failure$/);
       if (method === 'GET' && paymentFailure) return json(response, 200, booking.paymentFailure(paymentFailure[1]));
+      if (path === '/api/stripe/webhook' && method === 'POST' && booking.stripe) {
+        const chunks = [];
+        let size = 0;
+        for await (const chunk of request) {
+          size += chunk.length;
+          if (size > 512_000) throw new OperationError(413, 'Za duże powiadomienie.');
+          chunks.push(chunk);
+        }
+        booking.stripe.notify(Buffer.concat(chunks), request.headers['stripe-signature']);
+        return json(response, 200, { received: true });
+      }
+      const stripePage = path.match(/^\/stripe\/(pay|result|status)\/([\w-]+)$/);
+      if (stripePage && method === 'GET') {
+        const [, action, id] = stripePage;
+        const state = booking.paymentSession(id, 'stripe');
+        if (action === 'status') return json(response, 200, state);
+        if (action === 'result') return await file(response, 'payment.html');
+        if (!booking.stripe) throw new OperationError(503, 'Brak konfiguracji Stripe.');
+        const location = await booking.stripe.start(id);
+        response.writeHead(303, { Location: location ?? '/stripe/result/' + id,
+          'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
+        return response.end();
+      }
+
       const simulated = path.match(/^\/api\/simulator\/payments\/([\w-]+)(?:\/(pay|complete))?$/);
       if (simulated && method === 'GET' && !simulated[2]) return json(response, 200, booking.paymentSession(simulated[1]));
       if (method === 'POST' && simulated?.[2] === 'pay') {
@@ -339,10 +365,19 @@ export function createApp({
     }
   });
 
+  let running;
+  server.flushPayments = () => {
+    if (!booking.stripe) return Promise.resolve();
+    return running ??= booking.stripe.flush().finally(() => { running = undefined; });
+  };
+  const paymentTimer = booking.stripe && setInterval(() => {
+    void server.flushPayments().catch(() => console.error('Sprawdź sesje i zwroty w panelu testowym Stripe.'));
+  }, 3000);
+  paymentTimer?.unref();
   server.flushEmail = async () => booking.flushEmail();
   const emailTimer = emailDelivery && setInterval(() => { void server.flushEmail().catch(error => console.error('Email delivery flush failed:', error)); }, 1000);
   emailTimer?.unref();
-  server.on('close', () => { clearInterval(emailTimer); void booking.close().catch(error => console.error('Email shutdown failed:', error)); });
+  server.once('close', () => { clearInterval(emailTimer); clearInterval(paymentTimer); void Promise.allSettled([running]).then(() => booking.close()).catch(error => console.error('Email shutdown failed:', error)); });
   return server;
 }
 
@@ -354,7 +389,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     loseFirstResponse: process.env.EMAIL_SIMULATE_LOST_RESPONSE === '1',
   }) : undefined;
   const publicOrigin = emailDelivery ? validateEmailOrigin(process.env.PUBLIC_ORIGIN, emailDelivery.sender.toLowerCase() === 'onboarding@resend.dev') : process.env.PUBLIC_ORIGIN;
-  const server = createApp({ databasePath: process.env.BOOKING_DATABASE ?? 'booking.sqlite', staffPassword, emailDelivery, publicOrigin, operatorToken: process.env.EMAIL_OPERATOR_TOKEN });
+  const stripe = stripeSettings(process.env, port);
+  const databasePath = process.env.BOOKING_DATABASE ?? (stripe ? 'stripe-sandbox.sqlite' : 'booking.sqlite');
+  const server = createApp({ databasePath, stripe, staffPassword, emailDelivery, publicOrigin, operatorToken: process.env.EMAIL_OPERATOR_TOKEN });
   server.listen(port, '127.0.0.1', () => {
     const origin = 'http://127.0.0.1:' + server.address().port;
     console.log('Widżet pokazowy: ' + origin);

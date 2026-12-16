@@ -35,9 +35,9 @@ function byScheduledTime(left, right) {
 
 export function openOwnerDashboard(db, { management, bookingsFor, refunds, now }) {
   const capturedPayments = db.prepare(`
-    SELECT p.id, p.simulated_at, p.simulated_amount
+    SELECT p.id, coalesce(p.paid_at,p.simulated_at) AS paid_at, coalesce(p.simulated_amount,c.total) AS amount
     FROM checkouts c JOIN payments p ON p.checkout_id = c.id
-    WHERE c.shop_id = ? AND p.simulated_at IS NOT NULL AND (
+    WHERE c.shop_id = ? AND coalesce(p.paid_at,p.simulated_at) IS NOT NULL AND (
       p.status = 'verified' OR EXISTS (SELECT 1 FROM refund_requests r WHERE r.payment_id = p.id)
     )
   `);
@@ -58,7 +58,7 @@ export function openOwnerDashboard(db, { management, bookingsFor, refunds, now }
     const time = now();
     for (const shop of selected) {
       for (const payment of capturedPayments.all(shop.id)) {
-        if (inDateRange(payment.simulated_at)) finances.collected += payment.simulated_amount;
+        if (inDateRange(payment.paid_at)) finances.collected += payment.amount;
         for (const refund of refunds.history(payment.id)) {
           if (refund.status === 'completed' && inDateRange(Date.parse(refund.resolvedAt ?? refund.requestedAt))) {
             finances.refunded += refund.amount;

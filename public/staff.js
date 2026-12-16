@@ -44,7 +44,10 @@ function displayBookings(bookings, stock) {
     cell(row, formatAmount(booking.total, booking.currency));
     const status = cell(row, bookingStatus[booking.status] ?? booking.status, booking.id);
     if (booking.cancellationRefund !== undefined) {
-      status.append('Zwrot po anulowaniu: ' + formatAmount(booking.cancellationRefund, booking.currency));
+      const labels = { pending: 'oczekuje', failed: 'nieudany', completed: 'zakończony' };
+      const state = labels[booking.refundStatus];
+      status.append('Zwrot po anulowaniu: ' + formatAmount(booking.cancellationRefund, booking.currency)
+        + (state ? ' (' + state + ')' : ''));
     }
     if (booking.canCancel) {
       const form = document.createElement('form');

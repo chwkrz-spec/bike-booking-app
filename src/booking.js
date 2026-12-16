@@ -13,7 +13,7 @@ import { openRefunds } from './refunds.js';
 import { category } from './catalog.js';
 import { openOwnerDashboard } from './owner-dashboard.js';
 import { OperationError } from './operation-error.js';
-import { createPaymentSimulator } from './payment-simulator.js';
+import { openPayments } from './payments.js';
 import { openShopManagement } from './shop-management.js';
 import { openCheckoutResumes } from './checkout-resume.js';
 import { openWidgets } from './widgets.js';
@@ -66,11 +66,11 @@ function checkoutSummary(row, now, payment) {
     serverTime: new Date(now).toISOString(),
     total: row.total,
     currency: 'PLN',
-    ...(payment && row.status !== 'replaced' && { paymentUrl: '/payment-simulator/' + payment.id }),
+    ...(payment && row.status !== 'replaced' && { paymentUrl: (payment.provider === 'stripe' ? '/stripe/pay/' : '/payment-simulator/') + payment.id }),
   };
 }
 
-export function openBooking({ databasePath, now, staffPassword, demoOwners, emailDelivery, publicOrigin }) {
+export function openBooking({ databasePath, now, staffPassword, demoOwners, emailDelivery, publicOrigin, stripe }) {
   const db = new DatabaseSync(databasePath);
   db.exec(`
     PRAGMA busy_timeout = 5000;
@@ -158,7 +158,9 @@ export function openBooking({ databasePath, now, staffPassword, demoOwners, emai
   const management = openShopManagement(db, { staffPassword, demoOwners, transaction });
   const refunds = openRefunds(db);
   const amendments = openBookingAmendments(db, refunds);
-  const simulator = createPaymentSimulator(db, refunds);
+  const payments = openPayments(db, refunds, stripe, now, transaction, reconcilePayment, (refund, time) => {
+    cancellations.coverFailedRefund(refund, time);
+  });
   const policies = openCancellationPolicies(db, management);
   const assisted = openStaffAssisted(db, management);
   const checkoutLanguage = db.prepare('SELECT language FROM checkout_languages WHERE checkout_id = ?');
@@ -169,7 +171,7 @@ export function openBooking({ databasePath, now, staffPassword, demoOwners, emai
 
   function isPaymentSettled(checkoutId) {
     const payment = checkoutPayment.get(checkoutId);
-    return Boolean(payment && simulator.verify(payment.id));
+    return Boolean(payment && payments.verify(payment.id));
   }
 
   function flushResumes(time = now()) {
@@ -278,7 +280,7 @@ export function openBooking({ databasePath, now, staffPassword, demoOwners, emai
     SELECT c.*, cart.items FROM checkouts c LEFT JOIN checkout_carts cart ON cart.checkout_id = c.id WHERE c.request_id = ?
   `);
   const checkoutPayment = db.prepare('SELECT * FROM payments WHERE checkout_id = ?');
-  const insertPayment = db.prepare("INSERT INTO payments (id, checkout_id, status) VALUES (?, ?, 'pending')");
+
   const startPayment = db.prepare(`
     UPDATE checkouts SET status = 'payment', deadline = ?, email = ?, phone = ?, rider_height = ?,
       terms_text = ?, terms_accepted_at = ? WHERE id = ?
@@ -307,7 +309,7 @@ export function openBooking({ databasePath, now, staffPassword, demoOwners, emai
   const insertCart = db.prepare('INSERT INTO checkout_carts (checkout_id, items) VALUES (?, ?)');
   const recordHeights = db.prepare('UPDATE checkout_carts SET rider_heights = ? WHERE checkout_id = ?');
   const cancellations = openBookingCancellations(db, {
-    policies, refunds, simulator, management, now, languageOf,
+    policies, refunds, payments, management, now, languageOf,
     itemsForBooking: (row) => savedItems(amendedBooking({ ...selectCheckout.get(row.id), ...row })),
     allocationForBooking: (row) => {
       const substitution = selectSubstitution.get(row.booking_id);
@@ -393,7 +395,7 @@ export function openBooking({ databasePath, now, staffPassword, demoOwners, emai
     const { language } = summary;
     const draft = JSON.parse(session.draft);
     const view = { checkout: summary, draft, shop: renterShop(shop, language) };
-    if (['payment', 'expired'].includes(summary.status) && payment && simulator.verify(payment.id)) {
+    if (['payment', 'expired'].includes(summary.status) && payment && payments.verify(payment.id)) {
       return { ...view, checkout: { ...summary, status: 'processing' } };
     }
     if (summary.status !== 'expired') return view;
@@ -647,16 +649,16 @@ export function openBooking({ databasePath, now, staffPassword, demoOwners, emai
   }
 
   function reconcilePayment(id, time) {
-    const payment = simulator.get(id);
+    const payment = payments.get(id);
     const current = checkout(payment.checkout_id);
     const existing = selectBooking.get(id);
     if (existing) return { status: current.status, bookingId: existing.id };
-    if (current.status === 'refund_started') return { status: current.status, refundId: simulator.refund(id).id };
+    if (current.status === 'refund_started') return { status: current.status, refundId: payments.refund(id).id };
 
     const expired = current.deadline <= time;
-    if (!simulator.verify(id)) return { status: checkoutSummary(current, time).status };
+    if (!payments.verify(id)) return { status: checkoutSummary(current, time).status };
     resumes.cancelRequest(current.id);
-    const startedRefund = simulator.refund(id);
+    const startedRefund = payments.refund(id);
     const originalSlot = { pickupAt: current.pickup_at, returnAt: current.return_at };
     const canConfirm = () => {
       const { settings } = management.publicShop(current.shop_id);
@@ -665,7 +667,7 @@ export function openBooking({ databasePath, now, staffPassword, demoOwners, emai
       return available(savedItems(current), quantitiesFor(originalSlot));
     };
     if (startedRefund || current.status === 'replaced' || (expired && originalSlot.pickupAt <= time) || !canConfirm()) {
-      const refund = startedRefund ?? simulator.startFullRefund(id, time);
+      const refund = startedRefund ?? payments.startFullRefund(id, time);
       refundCheckout.run(current.id);
       const english = languageOf(current) === 'en';
       const subject = english ? 'Booking payment refund' : 'Zwrot płatności za rezerwację';
@@ -754,7 +756,7 @@ export function openBooking({ databasePath, now, staffPassword, demoOwners, emai
           type: 'pickup-removal', removedItems: draft.removedItems, charges: draft.charges,
           ...(draft.releasedItems && { releasedItems: draft.releasedItems }),
         };
-        return amendments.approve(row, actor, time, revision, request, state, result, simulator.get(row.payment_id), draft.amount);
+        return amendments.approve(row, actor, time, revision, request, state, result, payments.get(row.payment_id), draft.amount);
       });
     },
     previewBookingChange(actor, shopId, id, input) {
@@ -960,7 +962,7 @@ export function openBooking({ databasePath, now, staffPassword, demoOwners, emai
         const { email, phone, riderHeights } = renterDetails(details, count, !link);
         const terms = policies.accept(current, input.termsVersion, link ? 'staff' : 'widget', languageOf(current));
         const paymentId = randomUUID();
-        insertPayment.run(paymentId, id);
+        payments.create(paymentId, id);
         startPayment.run(link ? current.deadline : time + holdDuration, email, phone, riderHeights[0], terms, time, id);
         recordHeights.run(JSON.stringify(riderHeights), id);
         if (!link) {
@@ -972,16 +974,17 @@ export function openBooking({ databasePath, now, staffPassword, demoOwners, emai
             resumes.save(id, { ...details, email, phone, riderHeights }, count);
           }
         }
-        return describeCheckout(checkout(id), time, { id: paymentId });
+        return describeCheckout(checkout(id), time, checkoutPayment.get(id));
       });
     },
-    paymentSession(id) {
+    stripe: payments.stripe,
+    paymentSession(id, provider = 'simulator') {
       return transaction(() => {
-        const payment = simulator.get(id);
+        const payment = payments.get(id, provider);
         const current = checkout(payment.checkout_id);
         const time = now();
         flushResumes(time);
-        const refund = simulator.refund(id);
+        const refund = payments.refund(id);
         return {
           status: describeCheckout(current, time).status,
           total: current.total,
@@ -995,23 +998,29 @@ export function openBooking({ databasePath, now, staffPassword, demoOwners, emai
       });
     },
     simulatePayment(id, input) {
-      return transaction(() => simulator.pay(id, now(), input));
+      return transaction(() => payments.pay(id, now(), input));
     },
     completeSimulatedPayment(id) {
       return transaction(() => {
         const time = now();
-        simulator.pay(id, time, {});
+        payments.pay(id, time, {});
         return reconcilePayment(id, time);
       });
     },
     simulateRefund(id) {
-      return transaction(() => simulator.startFullRefund(id, now()));
+      return transaction(() => {
+        payments.get(id, 'simulator');
+        return payments.startFullRefund(id, now());
+      });
     },
     reconcilePayment(id) {
       if (typeof id !== 'string' || !uuid.test(id)) {
         throw new OperationError(400, 'Nieprawidłowy identyfikator płatności.');
       }
-      return transaction(() => reconcilePayment(id, now()));
+      return transaction(() => {
+        payments.get(id, 'simulator');
+        return reconcilePayment(id, now());
+      });
     },
     flushEmail: () => { transaction(() => flushResumes(now())); return emailOutbox.flush(); },
     reviewEmailAttempts: () => emailOutbox.review(),

@@ -66,10 +66,11 @@ export function openRefunds(db) {
     remaining(paymentId, total) {
       return total - activeRefunds(paymentId).reduce((sum, entry) => sum + entry.amount, 0);
     },
-    resolve(id, status, time) {
+    resolve(id, status, time, provider = 'simulator') {
       if (!['completed', 'failed'].includes(status)) throw new OperationError(400, 'Nieprawidłowy wynik zwrotu.');
       const row = byId.get(id);
-      if (!row || row.reason !== 'pickup-amendment') throw new OperationError(404, 'Nie znaleziono zwrotu.');
+      if (!row || (provider === 'simulator' && row.reason !== 'pickup-amendment') ||
+          !db.prepare('SELECT 1 FROM payments WHERE id=? AND provider=?').get(row.payment_id, provider)) throw new OperationError(404, 'Nie znaleziono zwrotu.');
       if (row.status !== 'pending' || !['pending', status].includes(row.effective_status)) {
         throw new OperationError(409, 'Zwrot ma już inny wynik.');
       }
@@ -96,7 +97,7 @@ export function openRefunds(db) {
       const originalCommission = commission(payment.total);
       const platformDebit = commission(previousAmount + amount) - previousDebit;
       save.run(id, payment.id, key, amount, payment.total, originalCommission, platformDebit,
-        reason, time, status, approvedBy ?? null, details === undefined ? null : JSON.stringify(details));
+        reason, time, payment.provider === 'stripe' ? 'pending' : status, approvedBy ?? null, details === undefined ? null : JSON.stringify(details));
       return describe(find.get(payment.id, key));
     },
   };
