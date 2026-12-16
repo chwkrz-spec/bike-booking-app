@@ -8,10 +8,13 @@ export const secret = 'whsec_fixture';
 export const date = '2027-01-15T13:03:00.000Z';
 export const post = (app, path, body, headers) => app.request(path, { method: 'POST', body, headers });
 
-export async function stripeFixture(t, assisted = false, databasePath) {
+export async function stripeFixture(t, assisted = false, databasePath, { hourlyRate = 10000, accessoryRate } = {}) {
   let elapsed = 0;
   const calls = [];
-  let session, refund;
+  let session;
+  const refunds = new Map();
+  const refundKeys = new Map();
+  const refundStatuses = [];
   let checkoutCount = 0;
   const stripe = {
     active: true, account, key: 'sk_test_fixture', secret, blik: !assisted, origin: 'http://127.0.0.1:3000',
@@ -26,22 +29,34 @@ export async function stripeFixture(t, assisted = false, databasePath) {
         return Response.json(session);
       }
       if (url.endsWith('refunds')) {
-        refund = { id: 're_test', payment_intent: 'pi_demo', amount: Number(body.get('amount')),
+        const token = headers['Idempotency-Key'];
+        if (refundKeys.has(token)) return Response.json(refundKeys.get(token));
+        const refund = { id: 're_test_' + (refunds.size + 1), payment_intent: 'pi_demo', amount: Number(body.get('amount')),
           metadata: { request_id: body.get('metadata[request_id]') }, currency: 'pln', status: 'pending' };
+        refunds.set(refund.id, refund);
+        refundKeys.set(token, { ...refund });
         return Response.json(refund);
       }
-      if (url.endsWith('re_test')) return Response.json({ ...refund, status: 'succeeded' });
+      const refund = refunds.get(url.split('/').at(-1));
+      if (refund) {
+        if (refund.status === 'pending') refund.status = refundStatuses.shift() ?? 'succeeded';
+        return Response.json(refund);
+      }
       return Response.json(session);
     },
   };
   const app = await startTestApp(t, { stripe, date, allowSimulatedRefunds: true, ...(databasePath && { databasePath }) });
   const shop = '/api/staff/shops/warszawa-demo';
   await post(app, shop + '/catalog', { id: 'rower-turystyczny', kind: 'bike', name: 'Rower turystyczny',
-    hourlyRate: 10000, dayRate: null, fullDayRate: null }, staff);
+    hourlyRate, dayRate: null, fullDayRate: null }, staff);
   await post(app, '/api/staff/cancellation-policy', {
     freeCancellationMinutes: 1440, lateRefundPercent: 40, noShowGraceMinutes: 45,
   }, staff);
   const selection = app.selection((await app.request('/api/offer')).body);
+  if (accessoryRate !== undefined) {
+    await post(app, shop + '/catalog', { id: 'kask', kind: 'accessory', name: 'Kask', bookingRate: accessoryRate }, staff);
+    selection.items = [{ itemId: selection.categoryId, quantity: 1 }, { itemId: 'kask', quantity: 2 }];
+  }
   const email = 'renter@example.test';
   const hold = assisted ? (await post(app, shop + '/payment-links', { ...selection, email, requestId: randomUUID() }, staff)).body.checkout
     : (await post(app, '/api/checkouts', selection)).body;
@@ -62,5 +77,5 @@ export async function stripeFixture(t, assisted = false, databasePath) {
     const hmac = createHmac('sha256', secret).update(ts + '.' + JSON.stringify(body)).digest('hex');
     return post(app, '/api/stripe/webhook', body, { 'stripe-signature': signature ?? 't=' + ts + ',v1=' + hmac });
   }
-  return { app, path, notify, calls, stripe, advance, open, id: session.client_reference_id };
+  return { app, path, notify, calls, stripe, refundStatuses, advance, open, id: session.client_reference_id };
 }

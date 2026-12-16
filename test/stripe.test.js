@@ -76,6 +76,11 @@ test('Po utracie odpowiedzi i zmianie operatora zwrot wraca do Stripe z tym samy
   await next.server.flushPayments();
   assert.ok(calls[1].headers['Idempotency-Key']);
   assert.equal(calls[1].headers['Idempotency-Key'], calls[2].headers['Idempotency-Key']);
+  assert.match(calls[3].url, /refunds\/re_test_1$/);
+  const { body: [booking] } = await next.request('/api/staff/bookings', { headers: staff });
+  const { body: history } = await next.request('/api/staff/bookings/' + booking.id + '/refunds', { headers: staff });
+  assert.equal(history.length, 1);
+  assert.equal(history[0].status, 'completed');
   assert.equal((await next.request(manage)).body.refundStatus, 'completed');
   t.after(() => rm(directory, { recursive: true, force: true }));
 });
@@ -202,4 +207,67 @@ test('Stripe odrzuca tę samą transakcję przypisaną do drugiej sesji płatno�
   const id = payment.body.paymentUrl.split('/').at(-1);
   assert.equal((await app.request('/stripe/status/' + id)).body.status, 'payment');
   assert.equal((await notify({ payment_intent: 'pi_second' })).status, 200);
+});
+
+test('Kolejne zmiany i pełny zwrot Stripe rozliczają pierwotną prowizję w groszach', async t => {
+  const { app, calls, notify, advance, id } = await fixture(t, false, undefined, { hourlyRate: 9989, accessoryRate: 10 });
+  assert.equal((await notify()).status, 200);
+  assert.equal(calls[0].body.get('payment_intent_data[application_fee_amount]'), '500');
+  const { body: [booking] } = await app.request('/api/staff/bookings', { headers: staff });
+  assert.equal(booking.total, 10009);
+  advance((Date.parse(booking.pickupAt) - Date.parse(date)) / 60000);
+
+  const base = '/api/staff/bookings/' + booking.id;
+  const amendment = '/api/staff/shops/warszawa-demo/bookings/' + booking.id + '/amendment';
+  const history = async () => (await app.request(base + '/refunds', { headers: staff })).body;
+  const finances = async () => (await app.request('/api/staff/owner-dashboard?shopId=warszawa-demo', { headers: staff })).body.finances;
+  for (const [platformDebit, completedBefore] of [[0, 0], [1, 10]]) {
+    const removedItems = [{ itemId: 'kask', quantity: 1 }];
+    const preview = await post(app, amendment + '/preview', { removedItems }, staff);
+    assert.equal(preview.status, 200, JSON.stringify(preview.body));
+    const { eligibleCharges, revision } = preview.body;
+    const amended = await post(app, amendment, {
+      removedItems, charges: [{ id: eligibleCharges[0].id, quantity: 1 }],
+      revision, expectedRefund: 10, renterAgreed: true,
+    }, staff);
+    assert.equal(amended.status, 200, JSON.stringify(amended.body));
+    assert.equal(amended.body.refund.status, 'pending');
+    assert.equal(amended.body.refund.platformDebit, platformDebit);
+    assert.equal((await finances()).refunded, completedBefore);
+    await app.server.flushPayments();
+    await app.server.flushPayments();
+  }
+  assert.equal((await post(app, base + '/cancel', {}, staff)).body.refundStatus, 'pending');
+  assert.equal((await finances()).refunded, 20);
+  await app.server.flushPayments();
+  await app.server.flushPayments();
+  assert.deepEqual((await history()).map(({ paymentId, amount, platformDebit, partnerDebit, status }) =>
+    [paymentId, amount, platformDebit, partnerDebit, status]), [
+    [id, 10, 0, 10, 'completed'],
+    [id, 10, 1, 9, 'completed'],
+    [id, 9989, 499, 9490, 'completed'],
+  ]);
+  assert.deepEqual(await finances(), { collected: 10009, refunded: 10009, currency: 'PLN' });
+  assert.deepEqual(calls.filter(({ url }) => url.endsWith('/refunds')).map(({ body }) =>
+    [body.get('amount'), body.get('refund_application_fee')]), [['10', 'true'], ['10', 'true'], ['9989', 'true']]);
+});
+
+test('Nieudany pełny zwrot Stripe jest widoczny w historii i nie zwiększa zwrotów w panelu właściciela', async t => {
+  const { app, notify, calls, refundStatuses, id } = await fixture(t);
+  assert.equal((await notify()).status, 200);
+  const { body: [booking] } = await app.request('/api/staff/bookings', { headers: staff });
+  const base = '/api/staff/bookings/' + booking.id;
+  refundStatuses.push('failed');
+  assert.equal((await post(app, base + '/cancel', {}, staff)).body.refundStatus, 'pending');
+  await app.server.flushPayments();
+  await app.server.flushPayments();
+  await app.server.flushPayments();
+  assert.equal(calls.filter(({ url }) => url.endsWith('/refunds')).length, 1);
+  assert.equal(calls[1].body.get('amount'), '10000');
+  const { body: [refund] } = await app.request(base + '/refunds', { headers: staff });
+  assert.equal(refund.paymentId, id);
+  assert.equal(refund.status, 'failed');
+  assert.equal(refund.platformDebit, 500);
+  const { body: { finances } } = await app.request('/api/staff/owner-dashboard?shopId=warszawa-demo', { headers: staff });
+  assert.deepEqual(finances, { collected: 10000, refunded: 0, currency: 'PLN' });
 });
