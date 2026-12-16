@@ -39,6 +39,8 @@ Przez istniejące funkcje aplikacji sprawdzimy też pełny zwrot i zmianę rezer
 | `STRIPE_WEBHOOK_SECRET` | Sekret z nasłuchu Stripe CLI zaczynający się od `whsec_` |
 | `STRIPE_BLIK` | `1` po aktywacji BLIKA, w pozostałych przypadkach `0` |
 
+   Sprawdź dostęp i uprawnienia poleceniem `node --env-file=.env tools/stripe-sandbox-preflight.js`. Wykonuje żądania odczytu do Stripe i wypisuje stany bez identyfikatorów kont ani sekretów.
+
 4. W katalogu roboczym gałęzi `codex/stripe-connect` uruchom aplikację w Node.js 24. Polecenia tworzą bazę w katalogu przeznaczonym dla tej próby. Do zachowania danych między uruchomieniami użyj ponownie tej samej ścieżki.
 
    ```sh
