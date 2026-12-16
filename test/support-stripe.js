@@ -8,7 +8,7 @@ export const secret = 'whsec_fixture';
 export const date = '2027-01-15T13:03:00.000Z';
 export const post = (app, path, body, headers) => app.request(path, { method: 'POST', body, headers });
 
-export async function stripeFixture(t, assisted = false, databasePath) {
+export async function stripeHarness(t, { assisted = false, databasePath } = {}) {
   let elapsed = 0;
   const calls = [];
   let session, refund;
@@ -35,6 +35,19 @@ export async function stripeFixture(t, assisted = false, databasePath) {
     },
   };
   const app = await startTestApp(t, { stripe, date, allowSimulatedRefunds: true, ...(databasePath && { databasePath }) });
+  function notify(change = {}, owner = account, signature, event = {}) {
+    const body = { account: owner, type: 'checkout.session.completed', livemode: false, ...event,
+      data: { object: { ...session, payment_status: 'paid', payment_intent: 'pi_demo', ...change } } };
+    const ts = Date.parse(date) / 1000 + elapsed * 60;
+    const hmac = createHmac('sha256', secret).update(ts + '.' + JSON.stringify(body)).digest('hex');
+    return post(app, '/api/stripe/webhook', body, { 'stripe-signature': signature ?? 't=' + ts + ',v1=' + hmac });
+  }
+  const advance = minutes => { elapsed += minutes; app.advance(minutes); };
+  return { app, notify, calls, stripe, advance };
+}
+
+export async function stripeFixture(t, assisted = false, databasePath) {
+  const { app, notify, calls, stripe, advance } = await stripeHarness(t, { assisted, databasePath });
   const shop = '/api/staff/shops/warszawa-demo';
   await post(app, shop + '/catalog', { id: 'rower-turystyczny', kind: 'bike', name: 'Rower turystyczny',
     hourlyRate: 10000, dayRate: null, fullDayRate: null }, staff);
@@ -46,7 +59,6 @@ export async function stripeFixture(t, assisted = false, databasePath) {
   const hold = assisted ? (await post(app, shop + '/payment-links', { ...selection, email, requestId: randomUUID() }, staff)).body.checkout
     : (await post(app, '/api/checkouts', selection)).body;
   const path = '/api/checkouts/' + hold.id;
-  const advance = minutes => { elapsed += minutes; app.advance(minutes); };
   if (assisted) advance(8);
   const details = assisted ? { termsVersion: hold.termsVersion } : { email, phone: '+48 500 123 456' };
   const payment = await post(app, path + '/payment', { ...details, acceptedTerms: true, riderHeights: [176] });
@@ -55,12 +67,6 @@ export async function stripeFixture(t, assisted = false, databasePath) {
   assert.equal((await open()).headers.get('location'), 'https://checkout.stripe.com/c/pay/test');
   await open();
   assert.equal(calls.length, 1);
-  function notify(change = {}, owner = account, signature, event = {}) {
-    const body = { account: owner, type: 'checkout.session.completed', livemode: false, ...event,
-      data: { object: { ...session, payment_status: 'paid', payment_intent: 'pi_demo', ...change } } };
-    const ts = Date.parse(date) / 1000 + elapsed * 60;
-    const hmac = createHmac('sha256', secret).update(ts + '.' + JSON.stringify(body)).digest('hex');
-    return post(app, '/api/stripe/webhook', body, { 'stripe-signature': signature ?? 't=' + ts + ',v1=' + hmac });
-  }
-  return { app, path, notify, calls, stripe, advance, open, id: session.client_reference_id };
+  return { app, path, notify, calls, stripe, advance, open, id: calls[0].body.get('client_reference_id') };
 }
+
