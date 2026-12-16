@@ -975,19 +975,20 @@ export function openBooking({
       return { ...describeCheckout(row, now(), checkoutPayment.get(row.id)), shop: renterShop(shop, languageOf(row)) };
     },
     offer,
-    hold(selection) {
+    hold(selection, { onBeforeNewHold, onNewHold } = {}) {
       const { shopId, requestId, replaceCheckoutId, language = 'pl' } = selection;
       validateRequestId(requestId);
       if (replaceCheckoutId !== undefined) validateRequestId(replaceCheckoutId);
       if (typeof shopId !== 'string') throw new OperationError(400, 'Wybierz punkt i termin z aktualnej oferty.');
-      return transaction(() => {
+      const result = transaction(() => {
         const time = now();
         const retry = requestId && selectRetry.get(requestId);
         if (retry) {
           verifyRetriedSelection(retry, selection);
           if (languageOf(retry) !== language) throw new OperationError(409, 'Ta próba dotyczy innego języka.');
-          return describeCheckout(retry, time, checkoutPayment.get(retry.id));
+          return { checkout: describeCheckout(retry, time, checkoutPayment.get(retry.id)), created: false };
         }
+        onBeforeNewHold?.();
         const targetPartner = management.publicShop(shopId).partnerId;
         validateLanguage(management.publicShop(shopId).shop, language);
         const previous = replaceCheckoutId ? selectCheckout.get(replaceCheckoutId) : null;
@@ -1008,8 +1009,10 @@ export function openBooking({
           replaceCheckout.run(previous.id);
           resumes.replaceIfCurrent(previous.id, created.id);
         }
-        return describeCheckout(created, time);
+        return { checkout: describeCheckout(created, time), created: true };
       });
+      if (result.created) onNewHold?.();
+      return result.checkout;
     },
     checkout(id) {
       return transaction(() => {
