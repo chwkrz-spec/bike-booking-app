@@ -36,6 +36,10 @@ export function openStripe(db, settings, now, accept, resolve) {
         ...(token && { 'Idempotency-Key': token }) },
       body: params && new URLSearchParams(params),
     });
+    if (path === 'refunds' && response.status === 400) {
+      const body = await response.json();
+      if (body.error?.type === 'invalid_request_error') return null;
+    }
     if (!response.ok) throw new OperationError(502, 'Stripe odrzucił żądanie (' + response.status + ').');
     const result = await response.json();
     if (result.livemode === true) reject();
@@ -110,7 +114,9 @@ export function openStripe(db, settings, now, accept, resolve) {
     const result = remote_id ? await api(account, 'refunds/' + remote_id)
       : await api(account, 'refunds', { payment_intent: intent, amount,
         refund_application_fee: 'true', 'metadata[request_id]': id }, 'refund-' + id);
-    if (!/^re_\w+$/.test(result.id) || result.payment_intent !== intent ||
+    // Never infer failure after losing an earlier response: the refund could already exist.
+    if (result === null && !row.started) return resolve(id, 'failed');
+    if (!result || !/^re_\w+$/.test(result.id) || result.payment_intent !== intent ||
         result.amount !== amount || result.currency !== 'pln' || result.metadata?.request_id !== id) reject();
     db.prepare('UPDATE stripe_refunds SET remote_id=? WHERE request_id=?').run(result.id, id);
     if (result.status === 'succeeded') resolve(id, 'completed');

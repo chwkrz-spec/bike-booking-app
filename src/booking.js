@@ -203,6 +203,7 @@ export function openBooking({ databasePath, now, staffPassword, demoOwners, emai
       ...checkoutSummary(row, time, payment),
       items: savedItems(row).map((item) => renterItem(item, language)),
       language,
+      ...(row.status === 'refund_started' && payment && { refund: payments.refund(payment.id) }),
       ...(link && { channel: 'staff' }),
       ...(resumeRequested && { resumeRequested: true }),
       ...(resumeMessage && { resumeMessage }),
@@ -995,7 +996,7 @@ export function openBooking({ databasePath, now, staffPassword, demoOwners, emai
           expiresAt: new Date(current.deadline).toISOString(),
           serverTime: new Date(time).toISOString(),
           ...(assisted.get(current.id) && { checkoutUrl: assisted.checkoutUrl(current.id) }),
-          ...(refund && { refund }),
+          ...(refund && { refund: provider === 'simulator' ? { id: refund.id, amount: refund.amount } : refund }),
         };
       });
     },
@@ -1125,6 +1126,12 @@ export function openBooking({ databasePath, now, staffPassword, demoOwners, emai
         recordReturn.run(bookingId, actor.username, now());
         return equipmentReturn(selectStaffBooking.get(shopId, bookingId));
       });
+    },
+    unfulfilledRefunds(actor, shopId) {
+      management.accessible(actor, shopId);
+      return db.prepare(`SELECT p.id FROM payments p JOIN checkouts c ON c.id=p.checkout_id
+        WHERE c.shop_id=? AND c.status='refund_started'`).all(shopId)
+        .map(({ id }) => payments.refund(id)).filter(refund => refund.status !== 'completed');
     },
     staffBookings(actor, shopId) {
       const ids = shopId === undefined ? management.shops(actor).map(({ id }) => id) : [shopId];

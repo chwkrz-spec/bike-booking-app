@@ -30,6 +30,7 @@ export async function stripeHarness(t, { assisted = false, databasePath } = {}) 
         return Response.json(session);
       }
       if (url.endsWith('refunds')) {
+        if (network.rejectRefund) return Response.json({ error: { type: 'invalid_request_error' } }, { status: 400 });
         const token = headers['Idempotency-Key'];
         if (refundKeys.has(token)) return Response.json(refundKeys.get(token));
         const refund = { id: 're_test_' + (refunds.size + 1), payment_intent: 'pi_demo', amount: Number(body.get('amount')),

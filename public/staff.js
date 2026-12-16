@@ -131,6 +131,8 @@ function displaySettings(settings) {
 
 async function refreshShop() {
   const selected = ++viewingShop;
+  const refunds = get('unfulfilled-refunds');
+  refunds.replaceChildren();
   const loadAssisted = refreshAssistedBooking(shopSelect.value);
   get('shop-admin').hidden = true;
   get('list').hidden = true;
@@ -138,11 +140,19 @@ async function refreshShop() {
   if (!shopSelect.value) return;
   try {
     const catalogPath = staffShopPath('catalog');
-    const [bookings, stock, settings, catalog, renterCopy] = await Promise.all([
+    const [bookings, stock, settings, catalog, renterCopy, outstanding] = await Promise.all([
       request(staffShopPath('bookings')), request(staffShopPath('stock')), request(staffShopPath('settings')),
-      owner ? request(catalogPath) : [], owner ? request(staffShopPath('renter-copy')) : null, loadAssisted,
+      owner ? request(catalogPath) : [], owner ? request(staffShopPath('renter-copy')) : null,
+      request(staffShopPath('unfulfilled-refunds')), loadAssisted,
     ]);
     if (selected !== viewingShop) return;
+    for (const refund of outstanding) {
+      const line = document.createElement('p');
+      const status = refund.status === 'failed' ? 'nieudany, sprawdź w Stripe' : 'oczekuje';
+      line.textContent = 'Zwrot za niezrealizowaną rezerwację ' + formatAmount(refund.amount, 'PLN') +
+        ' — ' + status + ' (request_id ' + refund.id + ')';
+      refunds.append(line);
+    }
     displayBookings(bookings, stock);
     get('staff-stock').replaceChildren(...stockForms(stock, staffShopPath('stock'), saves, refreshShop));
     get('staff-catalog').replaceChildren(...catalogForms(catalog, catalogPath, saves, refreshShop));

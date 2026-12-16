@@ -97,3 +97,22 @@ test('Ostateczna odmowa Stripe pozwala ponowić wybór, a późna wpłata za pop
   await notify();
   assert.equal((await app.request(path)).body.status, 'refund_started');
 });
+
+test('Odrzucony zwrot po spóźnionej wpłacie jest widoczny dla obsługi i osoby wynajmującej', async t => {
+  const { app, selection, advance, settle, id, calls, network } = await stripeFixture(t);
+  settle();
+  advance((Date.parse(selection.slotId) - Date.parse(date)) / 60000);
+  await app.server.flushPayments();
+  const status = async () => (await app.request('/stripe/status/' + id)).body.refund.status;
+  assert.equal(await status(), 'pending');
+  network.rejectRefund = true;
+  await app.server.flushPayments();
+  await app.server.flushPayments();
+  assert.equal(await status(), 'failed');
+  assert.equal(calls.filter(call => call.url.endsWith('/refunds')).length, 1);
+  const route = '/api/staff/shops/warszawa-demo/unfulfilled-refunds';
+  assert.equal((await app.request(route)).status, 401);
+  const { body: [refund] } = await app.request(route, { headers: staff });
+  assert.equal(refund.status, 'failed');
+  assert.equal(refund.amount, 10000);
+});

@@ -64,7 +64,7 @@ export function openPayments(db, refunds, stripe, now, transaction, reconcile, c
     },
     refund(id) {
       const refund = refunds.getByKey(id, lateRefundKey);
-      return refund && { id: refund.id, amount: refund.amount };
+      return refund && { id: refund.id, amount: refund.amount, status: refund.status };
     },
     startFullRefund(id, time) {
       const payment = get(id);
