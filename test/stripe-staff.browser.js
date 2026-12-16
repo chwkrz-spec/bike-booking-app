@@ -38,8 +38,8 @@ test('Link obsługi zachowuje termin i potwierdzona wpłata Stripe zajmuje sprz�
   await renter.getByRole('button', { name: 'Zapłać', exact: true }).click();
   await renter.waitForURL('https://checkout.stripe.com/c/pay/test');
   assert.equal(calls.length, 1);
-  assert.equal(calls[0].body.get('payment_method_types[0]'), 'card');
-  assert.equal(calls[0].body.has('payment_method_types[1]'), false);
+  assert.equal(calls[0].body.get('allowed_payment_method_types[0]'), 'card');
+  assert.equal(calls[0].body.has('allowed_payment_method_types[1]'), false);
   const paymentId = calls[0].body.get('client_reference_id');
   assert.equal((await app.request('/stripe/status/' + paymentId)).body.expiresAt, '2027-01-15T13:18:00.000Z');
   await renter.goto(calls[0].body.get('success_url').replace('http://127.0.0.1:3000', app.origin));

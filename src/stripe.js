@@ -63,7 +63,9 @@ export function openStripe(db, settings, now, accept, resolve) {
     const back = origin + '/stripe/result/' + id;
     const params = {
       mode: 'payment', locale: p.locale, client_reference_id: id, success_url: back, cancel_url: back + '?cancel=1',
-      'payment_method_types[0]': 'card', ...(p.blik && { 'payment_method_types[1]': 'blik' }),
+      'allowed_payment_method_types[0]': 'card',
+      ...(p.blik && { 'allowed_payment_method_types[1]': 'blik' }),
+      'adaptive_pricing[enabled]': 'false',
       'line_items[0][price_data][currency]': 'pln',
       'line_items[0][price_data][unit_amount]': p.total,
       'line_items[0][price_data][product_data][name]': p.locale === 'en' ? 'Equipment booking' : 'Rezerwacja sprzętu',

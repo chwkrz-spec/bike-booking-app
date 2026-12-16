@@ -11,7 +11,9 @@ import { account, date, post, secret, staff, staffBookings, refundHistory, strip
 test('Stripe weryfikuje wpłatę 100 PLN i rozlicza zwrot 40 PLN raz', async t => {
   const { app, path, calls, notify, id } = await fixture(t);
   const params = calls[0].body;
-  assert.equal(params.get('payment_method_types[1]'), 'blik');
+  assert.equal(params.get('allowed_payment_method_types[1]'), 'blik');
+  assert.equal(params.get('adaptive_pricing[enabled]'), 'false');
+  assert.equal(params.has('payment_method_types[0]'), false);
   assert.equal(params.get('payment_intent_data[application_fee_amount]'), '500');
   const simulator = '/api/simulator/payments/' + id;
   assert.equal((await app.request(simulator)).status, 404);
@@ -49,7 +51,7 @@ test('Stripe weryfikuje wpłatę 100 PLN i rozlicza zwrot 40 PLN raz', async t =
 
 test('Link obsługi zachowuje termin i zamyka sesję Stripe bez BLIKA', async t => {
   const { app, calls } = await fixture(t, true);
-  assert.equal(calls[0].body.has('payment_method_types[1]'), false);
+  assert.equal(calls[0].body.has('allowed_payment_method_types[1]'), false);
   app.advance(7);
   await app.server.flushPayments();
   await app.server.flushPayments();
