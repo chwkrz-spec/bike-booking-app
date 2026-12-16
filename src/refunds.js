@@ -95,7 +95,12 @@ export function openRefunds(db) {
         throw new OperationError(409, 'Kwota przekracza pozostałą przedpłatę.');
       }
       const originalCommission = commission(payment.total);
-      const platformDebit = commission(previousAmount + amount) - previousDebit;
+      const cumulativeAmount = previousAmount + amount;
+      // Stripe prorates the application fee actually charged, which is already rounded to grosz.
+      const cumulativeDebit = payment.provider === 'stripe'
+        ? Math.round(cumulativeAmount * originalCommission / payment.total)
+        : commission(cumulativeAmount);
+      const platformDebit = Math.max(0, cumulativeDebit - previousDebit);
       save.run(id, payment.id, key, amount, payment.total, originalCommission, platformDebit,
         reason, time, payment.provider === 'stripe' ? 'pending' : status, approvedBy ?? null, details === undefined ? null : JSON.stringify(details));
       return describe(find.get(payment.id, key));
