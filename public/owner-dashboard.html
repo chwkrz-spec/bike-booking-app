@@ -10,25 +10,44 @@
 </head>
 <body>
   <main class="staff-layout">
-    <header class="booking-card">
+    <section class="booking-card" id="login-card" aria-labelledby="login-title" hidden>
+      <h1 id="login-title">Logowanie do panelu właściciela</h1>
+      <p id="login-error" class="error" role="alert" hidden></p>
+      <form id="login-form">
+        <label for="login-partner">Identyfikator wypożyczalni</label>
+        <input id="login-partner" name="partnerId" required maxlength="50" autocomplete="organization">
+        <label for="login-username">Login</label>
+        <input id="login-username" name="username" required maxlength="50" autocomplete="username">
+        <label for="login-password">Hasło</label>
+        <input id="login-password" name="password" type="password" required maxlength="128" autocomplete="current-password">
+        <button type="submit">Zaloguj</button>
+      </form>
+    </section>
+    <header class="booking-card" id="dashboard-header" hidden>
+      <div class="session-bar" id="session-bar" hidden>
+        <span id="session-identity"></span>
+        <button id="logout-button" type="button" class="ghost-btn">Wyloguj</button>
+      </div>
       <a href="/staff">Rezerwacje punktu</a>
       <h1>Wyniki Partnera</h1>
-      <form id="dashboard-filters" aria-describedby="dashboard-date-help">
-        <div>
-          <label for="dashboard-shop">Punkt</label>
-          <select id="dashboard-shop" name="shopId"><option value="">Wszystkie punkty</option></select>
-        </div>
-        <div>
-          <label for="dashboard-from">Od daty</label>
-          <input id="dashboard-from" name="from" type="date">
-        </div>
-        <div>
-          <label for="dashboard-to">Do daty</label>
-          <input id="dashboard-to" name="to" type="date">
-        </div>
-        <button type="submit">Pokaż wyniki</button>
-      </form>
-      <p class="hint" id="dashboard-date-help">Zakres obejmuje obie daty w polskim czasie. Statusy liczymy według daty odbioru, a przedpłaty i zwroty według daty transakcji.</p>
+      <div id="dashboard-controls" hidden>
+        <form id="dashboard-filters" aria-describedby="dashboard-date-help">
+          <div>
+            <label for="dashboard-shop">Punkt</label>
+            <select id="dashboard-shop" name="shopId"><option value="">Wszystkie punkty</option></select>
+          </div>
+          <div>
+            <label for="dashboard-from">Od daty</label>
+            <input id="dashboard-from" name="from" type="date">
+          </div>
+          <div>
+            <label for="dashboard-to">Do daty</label>
+            <input id="dashboard-to" name="to" type="date">
+          </div>
+          <button type="submit">Pokaż wyniki</button>
+        </form>
+        <p class="hint" id="dashboard-date-help">Zakres obejmuje obie daty w polskim czasie. Statusy liczymy według daty odbioru, a przedpłaty i zwroty według daty transakcji.</p>
+      </div>
       <p id="error" class="error" role="alert" hidden></p>
     </header>
     <div id="dashboard-results" class="dashboard-results" hidden>

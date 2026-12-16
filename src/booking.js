@@ -75,6 +75,7 @@ export function openBooking({ databasePath, now, staffPassword, demoOwners, emai
   db.exec(`
     PRAGMA busy_timeout = 5000;
     PRAGMA foreign_keys = ON;
+    PRAGMA secure_delete = ON;
     CREATE TABLE IF NOT EXISTS checkouts (
       id TEXT PRIMARY KEY,
       request_id TEXT UNIQUE,
@@ -155,7 +156,7 @@ export function openBooking({ databasePath, now, staffPassword, demoOwners, emai
     return true;
   }, firstAttempt: (key, time) => key.startsWith('checkout-resume/')
     ? resumes.armExpiry(key.slice('checkout-resume/'.length), time) : null });
-  const management = openShopManagement(db, { staffPassword, demoOwners, transaction });
+  const management = openShopManagement(db, { staffPassword, demoOwners, transaction, now });
   const refunds = openRefunds(db);
   const amendments = openBookingAmendments(db, refunds);
   const simulator = createPaymentSimulator(db, refunds);
