@@ -40,8 +40,11 @@ test('Stripe weryfikuje wpłatę 100 PLN i rozlicza zwrot 40 PLN raz', async t =
   assert.equal(calls.length, 3);
   assert.equal(calls[1].body.get('amount'), '4000');
   assert.equal(calls[1].body.get('refund_application_fee'), 'true');
-  assert.equal((await history())[0].platformDebit, 200);
-  assert.equal((await history())[0].status, 'completed');
+  assert.deepEqual((await history()).map(r => [r.paymentId, r.amount, r.partnerDebit, r.platformDebit, r.status]),
+    [[id, 4000, 3800, 200, 'completed']]);
+  assert.equal((await app.request(manage)).body.refundStatus, 'completed');
+  const { body: { finances } } = await app.request('/api/staff/owner-dashboard?shopId=warszawa-demo', { headers: staff });
+  assert.deepEqual(finances, { collected: 10000, refunded: 4000, currency: 'PLN' });
 });
 
 test('Link obsługi zachowuje termin i zamyka sesję Stripe bez BLIKA', async t => {
