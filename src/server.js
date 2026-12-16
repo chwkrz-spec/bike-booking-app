@@ -280,6 +280,14 @@ export function createApp({
         if (assignment && method === 'POST') {
           return json(response, 200, management.assignment(actor, assignment[1], await staffBody(request)));
         }
+        const memberPassword = path.match(/^\/api\/staff\/members\/([\w-]+)\/password$/);
+        if (memberPassword && method === 'POST') {
+          return json(response, 200, management.resetMemberPassword(actor, memberPassword[1], await staffBody(request)));
+        }
+        const memberStatus = path.match(/^\/api\/staff\/members\/([\w-]+)\/status$/);
+        if (memberStatus && method === 'POST') {
+          return json(response, 200, management.setMemberDisabled(actor, memberStatus[1], await staffBody(request)));
+        }
         const amendment = path.match(/^\/api\/staff\/shops\/([\w-]+)\/bookings\/([\w-]+)\/(amendment|change)(\/preview)?$/);
         if (amendment && method === 'POST') {
           const [, shopId, bookingId, action, preview] = amendment;

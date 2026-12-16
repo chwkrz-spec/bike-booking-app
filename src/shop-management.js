@@ -89,6 +89,29 @@ function requireOwner(actor) {
   if (actor.role !== 'owner') throw forbidden();
 }
 
+function validateUsername(username) {
+  if (typeof username !== 'string' || !identifier.test(username)) {
+    throw new OperationError(400, 'Podaj prawidłowy login (3–50 małych liter, cyfr lub myślników).');
+  }
+  return username;
+}
+
+function validatePassword(password) {
+  if (typeof password !== 'string' || password.length < 12 || password.length > 128) {
+    throw new OperationError(400, 'Hasło musi mieć od 12 do 128 znaków.');
+  }
+  return password;
+}
+
+function validateSellerUpdate(current, input) {
+  const seller = { ...current };
+  const fields = Object.keys(input);
+  if (!fields.length || fields.some((field) => !Object.hasOwn(seller, field))) throw badSettings();
+  for (const field of fields) seller[field] = textField(input[field], 180);
+  if (!/^\d{10}$/.test(seller.nip)) throw badSettings();
+  return seller;
+}
+
 function hashPassword(password) {
   const salt = randomBytes(16).toString('hex');
   const passwordHash = scryptSync(password, salt, 32).toString('hex');
@@ -102,7 +125,18 @@ function verifyPassword(password, row) {
   return actual.length === expected.length && timingSafeEqual(actual, expected);
 }
 
-export function openShopManagement(db, { staffPassword, demoOwners = [], transaction, now = Date.now }) {
+export function openShopManagement(db, { staffPassword, demoOwners = [], transaction, now = Date.now } = {}) {
+  const runTransaction = transaction ?? ((operation) => {
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const result = operation();
+      db.exec('COMMIT');
+      return result;
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+  });
   db.exec(`
     CREATE TABLE IF NOT EXISTS partners (
       id TEXT PRIMARY KEY,
@@ -206,6 +240,17 @@ export function openShopManagement(db, { staffPassword, demoOwners = [], transac
   const selectSession = db.prepare('SELECT * FROM staff_sessions WHERE token_hash = ?');
   const deleteSession = db.prepare('DELETE FROM staff_sessions WHERE token_hash = ?');
   const selectPartner = db.prepare('SELECT seller FROM partners WHERE id = ?');
+  const selectPartners = db.prepare('SELECT id, seller FROM partners ORDER BY id');
+  const selectPartnerOwners = db.prepare('SELECT username, disabled FROM partner_owners WHERE partner_id = ? ORDER BY username');
+  const updateOwnerPassword = db.prepare('UPDATE partner_owners SET salt = ?, password_hash = ? WHERE partner_id = ? AND username = ?');
+  const updateOwnerDisabled = db.prepare('UPDATE partner_owners SET disabled = ? WHERE partner_id = ? AND username = ?');
+  const updateMemberPassword = db.prepare('UPDATE staff_members SET salt = ?, password_hash = ? WHERE partner_id = ? AND username = ?');
+  const updateMemberDisabled = db.prepare('UPDATE staff_members SET disabled = ? WHERE partner_id = ? AND username = ?');
+  const deleteAccountSessions = db.prepare('DELETE FROM staff_sessions WHERE partner_id = ? AND username = ?');
+  const upsertPartnerRow = db.prepare(`
+    INSERT INTO partners VALUES (?, ?)
+    ON CONFLICT (id) DO UPDATE SET seller = excluded.seller
+  `);
   const updatePartner = db.prepare('UPDATE partners SET seller = ? WHERE id = ?');
   const readRenterCopy = db.prepare('SELECT content FROM shop_renter_copy WHERE shop_id = ?');
   const saveRenterCopy = db.prepare(`
@@ -266,6 +311,31 @@ export function openShopManagement(db, { staffPassword, demoOwners = [], transac
     return ids.map(({ id }) => {
       const { row, canRefund } = accessible(actor, id);
       return { id, name: row.name, canRefund };
+    });
+  }
+
+  function accountExists(partnerId, username) {
+    return Boolean(selectOwner.get(partnerId, username) || selectMember.get(partnerId, username));
+  }
+
+  function resetAccountPassword(selectAccount, updatePassword, notFound, partnerId, username, password) {
+    validatePassword(password);
+    return runTransaction(() => {
+      if (!selectAccount.get(partnerId, username)) throw notFound();
+      const { salt, passwordHash } = hashPassword(password);
+      updatePassword.run(salt, passwordHash, partnerId, username);
+      const sessionsRevoked = deleteAccountSessions.run(partnerId, username).changes;
+      return { partnerId, username, sessionsRevoked };
+    });
+  }
+
+  function setAccountDisabled(selectAccount, updateDisabled, notFound, partnerId, username, disabled) {
+    if (typeof disabled !== 'boolean') throw badSettings();
+    return runTransaction(() => {
+      if (!selectAccount.get(partnerId, username)) throw notFound();
+      updateDisabled.run(Number(disabled), partnerId, username);
+      const sessionsRevoked = disabled ? deleteAccountSessions.run(partnerId, username).changes : 0;
+      return { partnerId, username, disabled, sessionsRevoked };
     });
   }
 
@@ -367,7 +437,7 @@ export function openShopManagement(db, { staffPassword, demoOwners = [], transac
       accessible(actor, shopId);
       const copy = copyForShop(shopId);
       if (input === undefined) return copy;
-      return transaction(() => {
+      return runTransaction(() => {
         const fields = Object.keys(input);
         if (!fields.length || fields.some((key) => !Object.hasOwn(copyLimits, key) ||
             typeof input[key] !== 'string' || input[key].trim().length > copyLimits[key])) throw badSettings();
@@ -390,7 +460,7 @@ export function openShopManagement(db, { staffPassword, demoOwners = [], transac
     copyConfiguration(actor, shopId, { sourceShopId }) {
       requireOwner(actor);
       if (typeof sourceShopId !== 'string' || !sourceShopId) throw badSettings();
-      return transaction(() => {
+      return runTransaction(() => {
         accessible(actor, shopId);
         const sourceSettings = settings(actor, sourceShopId);
         if (sourceShopId === shopId) throw new OperationError(400, 'Wybierz inny punkt źródłowy.');
@@ -431,12 +501,9 @@ export function openShopManagement(db, { staffPassword, demoOwners = [], transac
     },
     partner(actor, input) {
       requireOwner(actor);
-      const seller = JSON.parse(selectPartner.get(actor.partnerId).seller);
-      if (input === undefined) return seller;
-      const fields = Object.keys(input);
-      if (!fields.length || fields.some((field) => !Object.hasOwn(seller, field))) throw badSettings();
-      for (const field of fields) seller[field] = textField(input[field], 180);
-      if (!/^\d{10}$/.test(seller.nip)) throw badSettings();
+      const current = JSON.parse(selectPartner.get(actor.partnerId).seller);
+      if (input === undefined) return current;
+      const seller = validateSellerUpdate(current, input);
       updatePartner.run(JSON.stringify(seller), actor.partnerId);
       return seller;
     },
@@ -456,14 +523,97 @@ export function openShopManagement(db, { staffPassword, demoOwners = [], transac
           typeof password !== 'string' || password.length < 12 || password.length > 128) {
         throw new OperationError(400, 'Podaj login (3–50 małych liter, cyfr lub myślników) i hasło (12–128 znaków).');
       }
-      return transaction(() => {
-        if (selectOwner.get(actor.partnerId, username) || selectMember.get(actor.partnerId, username)) {
+      return runTransaction(() => {
+        if (accountExists(actor.partnerId, username)) {
           throw new OperationError(409, 'Ten login jest zajęty.');
         }
         const { salt, passwordHash } = hashPassword(password);
         insertMember.run(actor.partnerId, username, salt, passwordHash, 0);
         return { username, disabled: false, assignments: [] };
       });
+    },
+    resetMemberPassword(actor, username, { password }) {
+      requireOwner(actor);
+      const { sessionsRevoked } = resetAccountPassword(
+        selectMember, updateMemberPassword, missing, actor.partnerId, username, password,
+      );
+      return { username, sessionsRevoked };
+    },
+    setMemberDisabled(actor, username, { disabled }) {
+      requireOwner(actor);
+      const result = setAccountDisabled(
+        selectMember, updateMemberDisabled, missing, actor.partnerId, username, disabled,
+      );
+      return { username, disabled: result.disabled, sessionsRevoked: result.sessionsRevoked };
+    },
+    upsertPartner({ partnerId, legalName, address, nip }) {
+      if (typeof partnerId !== 'string' || !identifier.test(partnerId)) {
+        throw new OperationError(400, 'Podaj prawidłowy identyfikator wypożyczalni (3–50 małych liter, cyfr lub myślników).');
+      }
+      const patch = Object.fromEntries(
+        Object.entries({ legalName, address, nip }).filter(([, value]) => value !== undefined),
+      );
+      return runTransaction(() => {
+        const existing = selectPartner.get(partnerId);
+        if (!existing && ['legalName', 'address', 'nip'].some((key) => !Object.hasOwn(patch, key))) {
+          throw new OperationError(400, 'Podaj nazwę prawną, adres i 10-cyfrowy NIP sprzedawcy.');
+        }
+        const current = existing ? JSON.parse(existing.seller) : { legalName: '', address: '', nip: '' };
+        const seller = validateSellerUpdate(current, patch);
+        upsertPartnerRow.run(partnerId, JSON.stringify(seller));
+        return { partnerId, seller };
+      });
+    },
+    addOwner({ partnerId, username, password }) {
+      if (typeof partnerId !== 'string' || !identifier.test(partnerId)) {
+        throw new OperationError(400, 'Podaj prawidłowy identyfikator wypożyczalni.');
+      }
+      validateUsername(username);
+      validatePassword(password);
+      return runTransaction(() => {
+        if (!selectPartner.get(partnerId)) {
+          throw new OperationError(404, 'Nie znaleziono wypożyczalni.');
+        }
+        if (accountExists(partnerId, username)) {
+          throw new OperationError(409, 'Ten login jest zajęty.');
+        }
+        const { salt, passwordHash } = hashPassword(password);
+        insertOwner.run(partnerId, username, salt, passwordHash, 0);
+        return { partnerId, username, disabled: false };
+      });
+    },
+    resetOwnerPassword({ partnerId, username, password }) {
+      if (typeof partnerId !== 'string' || !identifier.test(partnerId)) {
+        throw new OperationError(400, 'Podaj prawidłowy identyfikator wypożyczalni.');
+      }
+      validateUsername(username);
+      return resetAccountPassword(
+        selectOwner, updateOwnerPassword, () => new OperationError(404, 'Nie znaleziono konta właściciela.'),
+        partnerId, username, password,
+      );
+    },
+    setOwnerDisabled({ partnerId, username, disabled }) {
+      if (typeof partnerId !== 'string' || !identifier.test(partnerId)) {
+        throw new OperationError(400, 'Podaj prawidłowy identyfikator wypożyczalni.');
+      }
+      validateUsername(username);
+      return setAccountDisabled(
+        selectOwner, updateOwnerDisabled, () => new OperationError(404, 'Nie znaleziono konta właściciela.'),
+        partnerId, username, disabled,
+      );
+    },
+    listPartners({ partnerId } = {}) {
+      const rows = partnerId !== undefined
+        ? selectPartners.all().filter(({ id }) => id === partnerId)
+        : selectPartners.all();
+      return rows.map(({ id, seller }) => ({
+        partnerId: id,
+        seller: JSON.parse(seller),
+        owners: selectPartnerOwners.all(id).map(({ username, disabled }) => ({
+          username,
+          disabled: Boolean(disabled),
+        })),
+      }));
     },
     assignment(actor, username, { shopId, canRefund, assigned = true }) {
       requireOwner(actor);
