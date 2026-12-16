@@ -1,10 +1,71 @@
 import { createResendDelivery, validateEmailOrigin } from './email-delivery.js';
-import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { timingSafeEqual } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
+import { isIP } from 'node:net';
 import { pathToFileURL } from 'node:url';
 import { openBooking } from './booking.js';
 import { OperationError } from './operation-error.js';
+
+const mutatingMethods = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+
+export function validateServerPublicOrigin(origin, { allowInsecureLocal = false } = {}) {
+  if (typeof origin !== 'string' || !origin.trim()) {
+    throw new Error('PUBLIC_ORIGIN must be set to a valid HTTPS origin');
+  }
+  let url;
+  try {
+    url = new URL(origin);
+  } catch {
+    throw new Error('Invalid PUBLIC_ORIGIN');
+  }
+  const hostname = url.hostname;
+  const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(hostname);
+  const publicHost = hostname.includes('.') &&
+    !hostname.endsWith('.local') &&
+    !hostname.endsWith('.localhost') &&
+    !isIP(hostname.replace(/^\[|\]$/g, ''));
+  if (url.username || url.password || url.pathname !== '/' || url.search || url.hash ||
+      !(url.protocol === 'https:' && publicHost || allowInsecureLocal && loopback && ['http:', 'https:'].includes(url.protocol))) {
+    throw new Error('PUBLIC_ORIGIN must be a public HTTPS origin');
+  }
+  return url.origin;
+}
+
+function cookieValue(header, name) {
+  if (!header) return null;
+  for (const part of header.split(';')) {
+    const index = part.indexOf('=');
+    if (index < 0) continue;
+    if (part.slice(0, index).trim() === name) return part.slice(index + 1).trim();
+  }
+  return null;
+}
+
+function sessionCookieHeader(name, value, secure, maxAge) {
+  return `${name}=${value}; Path=/; HttpOnly; ${secure ? 'Secure; ' : ''}SameSite=Lax; Max-Age=${maxAge}`;
+}
+
+function enforceStaffCsrf(request, { canonicalOrigin, allowBasicCompatibility = false }) {
+  if (request.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'application/json') {
+    throw new OperationError(415, 'Prześlij dane w formacie JSON.');
+  }
+  const secFetchSite = request.headers['sec-fetch-site']?.trim().toLowerCase();
+  if (secFetchSite === 'cross-site') {
+    throw new OperationError(403, 'Żądanie międzywitrynowe zostało odrzucone.');
+  }
+  const expectedOrigin = canonicalOrigin ?? (request.headers.host ? `http://${request.headers.host}` : null);
+  const origin = request.headers.origin;
+  if (origin === undefined) {
+    if (!allowBasicCompatibility) {
+      throw new OperationError(403, 'Brak lub niezgodny nagłówek Origin.');
+    }
+    return;
+  }
+  if (!expectedOrigin || origin !== expectedOrigin) {
+    throw new OperationError(403, 'Brak lub niezgodny nagłówek Origin.');
+  }
+}
 
 
 const assets = new Map([
@@ -77,13 +138,29 @@ export function createApp({
   demoOwners = [],
   allowSimulatedRefunds = false,
   allowPartnerSimulator = false,
+  allowBasicAuth = false,
+  requireHttpsOrigin = false,
   emailDelivery,
   publicOrigin,
   operatorToken,
   verifyPayment,
 } = {}) {
+  const canonicalOrigin = requireHttpsOrigin
+    ? validateServerPublicOrigin(publicOrigin, { allowInsecureLocal: false })
+    : publicOrigin
+      ? new URL(publicOrigin).origin
+      : undefined;
+  const secureSession = typeof canonicalOrigin === 'string' && canonicalOrigin.startsWith('https://');
+  const sessionCookieName = secureSession ? '__Host-staff_session' : 'staff_session';
   const booking = openBooking({
-    databasePath, now, staffPassword, demoOwners, emailDelivery, publicOrigin, allowPartnerSimulator, verifyPayment,
+    databasePath,
+    now,
+    staffPassword,
+    demoOwners,
+    emailDelivery,
+    publicOrigin: canonicalOrigin,
+    allowPartnerSimulator,
+    verifyPayment,
   });
   const { management, widgets } = booking;
 
@@ -111,18 +188,54 @@ export function createApp({
         return json(response, 404, { error: 'Nie znaleziono strony.' });
       }
 
-      if (path === '/staff' || path === '/staff/owner-dashboard' || path.startsWith('/api/staff/')) {
-        const actor = management.authenticate(request.headers.authorization);
-        if (!actor) {
-          response.setHeader('WWW-Authenticate', 'Basic realm="Panel pokazowy"');
-          return json(response, 401, { error: 'Wymagane logowanie obsługi.' });
+      if (path === '/api/staff/login' || path === '/api/staff/logout') {
+        if (mutatingMethods.has(method)) {
+          enforceStaffCsrf(request, { canonicalOrigin, allowBasicCompatibility: false });
         }
-        if (method === 'GET' && path === '/staff') return await file(response, 'staff.html');
-        if (method === 'GET' && path === '/staff/owner-dashboard') {
+        if (path === '/api/staff/login' && method === 'POST') {
+          const { partnerId, username, password } = await staffBody(request);
+          const result = management.login({ partnerId, username, password });
+          if (!result) {
+            return json(response, 401, { error: 'Nieprawidłowy identyfikator wypożyczalni, login lub hasło.' });
+          }
+          response.setHeader('Set-Cookie', sessionCookieHeader(sessionCookieName, result.token, secureSession, 43200));
+          return json(response, 200, result.session);
+        }
+        if (path === '/api/staff/logout' && method === 'POST') {
+          await staffBody(request);
+          management.logoutSession(cookieValue(request.headers.cookie, sessionCookieName));
+          response.setHeader('Set-Cookie', sessionCookieHeader(sessionCookieName, '', secureSession, 0));
+          return json(response, 200, { ok: true });
+        }
+      }
+
+      if (path === '/staff' || path === '/staff/owner-dashboard' || path.startsWith('/api/staff/')) {
+        const sessionActor = management.authenticateSession(cookieValue(request.headers.cookie, sessionCookieName));
+        const basicActor = !sessionActor && allowBasicAuth ? management.authenticateBasic(request.headers.authorization) : null;
+        const actor = sessionActor ?? basicActor;
+        const authMethod = sessionActor ? 'session' : basicActor ? 'basic' : null;
+        if ((path === '/staff' || path === '/staff/owner-dashboard') && method === 'GET') {
+          if (!actor) {
+            if (allowBasicAuth) {
+              response.setHeader('WWW-Authenticate', 'Basic realm="Panel pokazowy"');
+              return json(response, 401, { error: 'Wymagane logowanie obsługi.' });
+            }
+            return await file(response, path === '/staff' ? 'staff.html' : 'owner-dashboard.html');
+          }
+          if (path === '/staff') return await file(response, 'staff.html');
           if (actor.role !== 'owner') throw new OperationError(403, 'Brak uprawnień do panelu właściciela.');
           return await file(response, 'owner-dashboard.html');
         }
-        if (path === '/api/staff/session' && method === 'GET') return json(response, 200, { role: actor.role });
+        if (!actor) {
+          if (allowBasicAuth) response.setHeader('WWW-Authenticate', 'Basic realm="Panel pokazowy"');
+          return json(response, 401, { error: 'Wymagane logowanie obsługi.' });
+        }
+        if (path.startsWith('/api/staff/') && mutatingMethods.has(method)) {
+          enforceStaffCsrf(request, { canonicalOrigin, allowBasicCompatibility: allowBasicAuth && authMethod === 'basic' });
+        }
+        if (path === '/api/staff/session' && method === 'GET') {
+          return json(response, 200, { partnerId: actor.partnerId, username: actor.username, role: actor.role });
+        }
         if (path === '/api/staff/owner-dashboard' && method === 'GET') {
           return json(response, 200, booking.ownerDashboard(actor, Object.fromEntries(url.searchParams)));
         }
@@ -365,17 +478,25 @@ export function createApp({
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const port = Number(process.env.PORT ?? 3000);
-  const staffPassword = process.env.DEMO_STAFF_PASSWORD ?? randomBytes(12).toString('hex');
+  const allowInsecureLocal = process.env.ALLOW_INSECURE_LOCAL_ORIGIN === '1';
   const emailDelivery = process.env.RESEND_API_KEY ? createResendDelivery({
     apiKey: process.env.RESEND_API_KEY, account: process.env.RESEND_ACCOUNT, recipient: process.env.EMAIL_PILOT_RECIPIENT, sender: process.env.RESEND_SENDER,
     loseFirstResponse: process.env.EMAIL_SIMULATE_LOST_RESPONSE === '1',
   }) : undefined;
-  const publicOrigin = emailDelivery ? validateEmailOrigin(process.env.PUBLIC_ORIGIN, emailDelivery.sender.toLowerCase() === 'onboarding@resend.dev') : process.env.PUBLIC_ORIGIN;
-  const server = createApp({ databasePath: process.env.BOOKING_DATABASE ?? 'booking.sqlite', staffPassword, emailDelivery, publicOrigin, operatorToken: process.env.EMAIL_OPERATOR_TOKEN });
+  const publicOrigin = validateServerPublicOrigin(process.env.PUBLIC_ORIGIN, { allowInsecureLocal });
+  if (emailDelivery) {
+    validateEmailOrigin(publicOrigin, emailDelivery.sender.toLowerCase() === 'onboarding@resend.dev' && allowInsecureLocal);
+  }
+  const server = createApp({
+    databasePath: process.env.BOOKING_DATABASE ?? 'booking.sqlite',
+    emailDelivery,
+    publicOrigin,
+    operatorToken: process.env.EMAIL_OPERATOR_TOKEN,
+    requireHttpsOrigin: !allowInsecureLocal,
+  });
   server.listen(port, '127.0.0.1', () => {
     const origin = 'http://127.0.0.1:' + server.address().port;
     console.log('Widżet pokazowy: ' + origin);
     console.log('Panel obsługi: ' + origin + '/staff');
-    if (!process.env.DEMO_STAFF_PASSWORD) console.log('Użytkownik: obsluga. Hasło pokazowe: ' + staffPassword);
   });
 }

@@ -166,7 +166,7 @@ export function openBooking({
   }, deliverable: (key, delivery) => !(delivery?.provider === 'resend' && isDemoEmailKey(key)),
   firstAttempt: (key, time) => key.startsWith('checkout-resume/')
     ? resumes.armExpiry(key.slice('checkout-resume/'.length), time) : null });
-  const management = openShopManagement(db, { staffPassword, demoOwners, transaction });
+  const management = openShopManagement(db, { staffPassword, demoOwners, transaction, now });
   const refunds = openRefunds(db);
   const amendments = openBookingAmendments(db, refunds);
   const simulator = createPaymentSimulator(db, refunds);

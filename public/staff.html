@@ -9,7 +9,24 @@
 </head>
 <body>
   <main class="staff-layout">
-    <section class="booking-card" aria-labelledby="page-title">
+    <section class="booking-card" id="login-card" aria-labelledby="login-title" hidden>
+      <h1 id="login-title">Logowanie do panelu</h1>
+      <p id="login-error" class="error" role="alert" hidden></p>
+      <form id="login-form">
+        <label for="login-partner">Identyfikator wypożyczalni</label>
+        <input id="login-partner" name="partnerId" required maxlength="50" autocomplete="organization">
+        <label for="login-username">Login</label>
+        <input id="login-username" name="username" required maxlength="50" autocomplete="username">
+        <label for="login-password">Hasło</label>
+        <input id="login-password" name="password" type="password" required maxlength="128" autocomplete="current-password">
+        <button type="submit">Zaloguj</button>
+      </form>
+    </section>
+    <div class="booking-card session-bar" id="session-bar" hidden>
+      <span id="session-identity"></span>
+      <button id="logout-button" type="button" class="ghost-btn">Wyloguj</button>
+    </div>
+    <section class="booking-card" id="bookings-card" aria-labelledby="page-title" hidden>
       <h1 id="page-title">Rezerwacje punktu</h1>
       <a href="/staff/owner-dashboard" id="owner-dashboard-link" hidden>Wyniki Partnera</a>
       <p id="error" class="error" role="alert" hidden></p>
