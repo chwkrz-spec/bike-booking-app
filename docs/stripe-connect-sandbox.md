@@ -70,4 +70,6 @@ Testy `npm test` oraz `npm run test:browser` nie wymagają sekretów. Odpowiedzi
 
 Wynik BLIKA jest **nieweryfikowalny**: kontrola z 16 grudnia 2026 wykazała nieaktywne lub nieprzyznane `blik_payments` zarówno na platformie, jak i na obu sprawdzonych polskich kontach połączonych. Nie wykonano testowej płatności BLIK ani próby jej odrzucenia.
 
+Kontrola z 17 grudnia wykazała już aktywne `blik_payments` dla wybranego konta połączonego. Uprawnienie po stronie platformy pozostawało nieaktywne, więc próby kartowe wykonano z `STRIPE_BLIK=0`.
+
 Ponów kontrolę po aktywacji `blik_payments` na platformie i wybranym koncie połączonym oraz po usunięciu zaległych wymagań konta i aktywacji `card_payments` oraz `charges_enabled`. Uruchom ponownie preflight i skonfiguruj nasłuch podpisanych powiadomień. Dopiero gdy BLIK jest aktywny po obu stronach, ustaw `STRIPE_BLIK=1`, wykonaj płatność testową w PLN i sprawdź pojedyncze potwierdzenie oraz brak potwierdzenia po odrzuceniu. Zapisz wynik bez sekretów i prywatnych linków. Do czasu spełnienia warunków używaj `STRIPE_BLIK=0`.
