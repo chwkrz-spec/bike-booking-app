@@ -1,5 +1,5 @@
 import { formatAmount, formatSlot, get, request, startCountdown } from './common.js';
-import { setRenterLanguage, showRenterError as showError, t } from './renter-language.js';
+import { unfulfilledMessage, setRenterLanguage, showRenterError as showError, t } from './renter-language.js';
 
 const token = window.location.pathname.split('/').at(-1);
 const form = get('staff-renter-details');
@@ -34,7 +34,7 @@ async function load() {
     payment: t('Płatność została rozpoczęta.', 'Payment has started.'),
     expired: t('Termin płatności minął. Skontaktuj się z punktem, aby przygotować nową rezerwację.', 'The payment deadline has passed. Contact the shop to arrange a new booking.'),
     confirmed: t('Rezerwacja potwierdzona.', 'Booking confirmed.'),
-    refund_started: t('Nie możemy zrealizować Twojej rezerwacji. Zleciliśmy pełny zwrot płatności.', 'We cannot fulfil your booking. We have initiated a full refund.'),
+    refund_started: unfulfilledMessage(checkout.refund),
     cancelled: t('Rezerwacja anulowana.', 'Booking cancelled.'),
     no_show: t('Sprzęt nieodebrany.', 'Equipment not collected.'),
     replaced: t('Ten link do płatności został zastąpiony. Użyj ostatniego linku od obsługi.', 'This payment link has been replaced. Use the latest link from the shop.'),

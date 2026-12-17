@@ -14,7 +14,7 @@ import { openRefunds } from './refunds.js';
 import { category } from './catalog.js';
 import { openOwnerDashboard } from './owner-dashboard.js';
 import { OperationError } from './operation-error.js';
-import { createPaymentSimulator } from './payment-simulator.js';
+import { openPayments, paymentUrl } from './payments.js';
 import { openShopManagement } from './shop-management.js';
 import { openCheckoutResumes } from './checkout-resume.js';
 import { openWidgets } from './widgets.js';
@@ -67,7 +67,7 @@ function checkoutSummary(row, now, payment, { includePaymentUrl = true } = {}) {
     serverTime: new Date(now).toISOString(),
     total: row.total,
     currency: 'PLN',
-    ...(payment && includePaymentUrl && row.status !== 'replaced' && { paymentUrl: '/payment-simulator/' + payment.id }),
+    ...(payment && (payment.provider === 'stripe' || includePaymentUrl) && row.status !== 'replaced' && { paymentUrl: paymentUrl(payment) }),
   };
 }
 
@@ -80,6 +80,7 @@ export function openBooking({
   publicOrigin,
   allowPartnerSimulator = false,
   verifyPayment: verifyExternalPayment,
+  stripe,
 }) {
   const db = new DatabaseSync(databasePath);
   db.exec(`
@@ -171,7 +172,9 @@ export function openBooking({
   const management = openShopManagement(db, { staffPassword, demoOwners, transaction, now, auditLog });
   const refunds = openRefunds(db);
   const amendments = openBookingAmendments(db, refunds);
-  const simulator = createPaymentSimulator(db, refunds);
+  const payments = openPayments(db, refunds, stripe, now, transaction, reconcilePayment, (refund, time) => {
+    cancellations.coverFailedRefund(refund, time);
+  });
   const policies = openCancellationPolicies(db, management, auditLog);
   const assisted = openStaffAssisted(db, management);
   const shopPartner = db.prepare('SELECT partner_id FROM shops WHERE id = ?');
@@ -199,7 +202,7 @@ export function openBooking({
   }
   const isDemoEmailKey = (key) => emailKeyPartnerId(key) === 'demo';
   function requireSimulatorPayment(id) {
-    const payment = simulator.get(id);
+    const payment = payments.get(id, 'simulator');
     if (!allowPartnerSimulator && paymentPartner.get(id)?.partner_id !== 'demo') {
       throw new OperationError(403, 'Symulator płatności jest dostępny wyłącznie w trybie pokazowym.');
     }
@@ -220,8 +223,8 @@ export function openBooking({
 
   function isPaymentVerified(payment, shopId) {
     if (!payment) return false;
-    if (isDemoShop(shopId)) return simulator.verify(payment.id);
-    return simulator.verify(payment.id) || Boolean(verifyExternalPayment?.(payment.id));
+    if (isDemoShop(shopId)) return payments.verify(payment.id);
+    return payments.verify(payment.id) || Boolean(verifyExternalPayment?.(payment.id));
   }
 
   function isPaymentSettled(checkoutId) {
@@ -264,7 +267,8 @@ export function openBooking({
       ...checkoutSummary(row, time, payment, { includePaymentUrl }),
       items: savedItems(row).map((item) => renterItem(item, language)),
       language,
-      paymentSimulator: includePaymentUrl,
+      paymentSimulator: Boolean(stripe?.active || includePaymentUrl),
+      ...(row.status === 'refund_started' && payment && { refund: payments.refund(payment.id) }),
       ...(link && { channel: 'staff' }),
       ...(resumeRequested && { resumeRequested: true }),
       ...(resumeDispatched && { resumeDispatched: true }),
@@ -343,7 +347,7 @@ export function openBooking({
     SELECT c.*, cart.items FROM checkouts c LEFT JOIN checkout_carts cart ON cart.checkout_id = c.id WHERE c.request_id = ?
   `);
   const checkoutPayment = db.prepare('SELECT * FROM payments WHERE checkout_id = ?');
-  const insertPayment = db.prepare("INSERT INTO payments (id, checkout_id, status) VALUES (?, ?, 'pending')");
+
   const startPayment = db.prepare(`
     UPDATE checkouts SET status = 'payment', deadline = ?, email = ?, phone = ?, rider_height = ?,
       terms_text = ?, terms_accepted_at = ? WHERE id = ?
@@ -372,7 +376,7 @@ export function openBooking({
   const insertCart = db.prepare('INSERT INTO checkout_carts (checkout_id, items) VALUES (?, ?)');
   const recordHeights = db.prepare('UPDATE checkout_carts SET rider_heights = ? WHERE checkout_id = ?');
   const cancellations = openBookingCancellations(db, {
-    policies, refunds, simulator, management, now, languageOf, auditLog,
+    policies, refunds, payments, management, now, languageOf, auditLog,
     itemsForBooking: (row) => savedItems(amendedBooking({ ...selectCheckout.get(row.id), ...row })),
     allocationForBooking: (row) => {
       const substitution = selectSubstitution.get(row.booking_id);
@@ -458,7 +462,7 @@ export function openBooking({
     const { language } = summary;
     const draft = JSON.parse(session.draft);
     const view = { checkout: summary, draft, shop: renterShop(shop, language) };
-    if (['payment', 'expired'].includes(summary.status) && payment && isPaymentVerified(payment, row.shop_id)) {
+    if (['payment', 'expired'].includes(summary.status) && payment && (payments.processing(payment) || isPaymentVerified(payment, row.shop_id))) {
       return { ...view, checkout: { ...summary, status: 'processing' } };
     }
     if (summary.status !== 'expired') return view;
@@ -716,18 +720,18 @@ export function openBooking({
   }
 
   function reconcilePayment(id, time) {
-    const payment = simulator.get(id);
+    const payment = payments.get(id);
     const current = checkout(payment.checkout_id);
     const existing = selectBooking.get(id);
     if (existing) return { status: current.status, bookingId: existing.id };
-    if (current.status === 'refund_started') return { status: current.status, refundId: simulator.refund(id).id };
+    if (current.status === 'refund_started') return { status: current.status, refundId: payments.refund(id).id };
 
     const expired = current.deadline <= time;
     if (!isPaymentVerified(payment, current.shop_id)) {
       return { status: checkoutSummary(current, time, undefined, { includePaymentUrl: false }).status };
     }
     resumes.cancelRequest(current.id);
-    const startedRefund = simulator.refund(id);
+    const startedRefund = payments.refund(id);
     const originalSlot = { pickupAt: current.pickup_at, returnAt: current.return_at };
     const canConfirm = () => {
       const { settings } = management.publicShop(current.shop_id);
@@ -736,8 +740,8 @@ export function openBooking({
       return available(savedItems(current), quantitiesFor(originalSlot));
     };
     if (startedRefund || current.status === 'replaced' || (expired && originalSlot.pickupAt <= time) || !canConfirm()) {
-      const refund = startedRefund ?? (simulator.verify(id)
-        ? simulator.startFullRefund(id, time)
+      const refund = startedRefund ?? (payments.verify(id)
+        ? payments.startFullRefund(id, time)
         : refunds.start(payment, { key: 'unfulfilled-checkout', amount: payment.total, reason: 'unfulfilled-checkout', time }));
       refundCheckout.run(current.id);
       const english = languageOf(current) === 'en';
@@ -793,7 +797,7 @@ export function openBooking({
     const current = checkout(id);
     const payment = checkoutPayment.get(id);
     const withPaymentId = (summary, paymentId) => (
-      !usesSimulatorForShop(current.shop_id) && paymentId && current.status !== 'replaced'
+      !stripe?.active && !usesSimulatorForShop(current.shop_id) && paymentId && current.status !== 'replaced'
         ? { ...summary, paymentId }
         : summary
     );
@@ -809,7 +813,7 @@ export function openBooking({
     const { email, phone, riderHeights } = renterDetails(details, count, !link);
     const terms = policies.accept(current, input.termsVersion, link ? 'staff' : 'widget', languageOf(current));
     const paymentId = randomUUID();
-    insertPayment.run(paymentId, id);
+    payments.create(paymentId, id);
     startPayment.run(link ? current.deadline : time + holdDuration, email, phone, riderHeights[0], terms, time, id);
     recordHeights.run(JSON.stringify(riderHeights), id);
     if (!link) {
@@ -821,7 +825,7 @@ export function openBooking({
         resumes.save(id, { ...details, email, phone, riderHeights }, count);
       }
     }
-    return withPaymentId(describeCheckout(checkout(id), time, { id: paymentId }), paymentId);
+    return withPaymentId(describeCheckout(checkout(id), time, checkoutPayment.get(id)), paymentId);
   }
 
   return {
@@ -874,7 +878,7 @@ export function openBooking({
           type: 'pickup-removal', removedItems: draft.removedItems, charges: draft.charges,
           ...(draft.releasedItems && { releasedItems: draft.releasedItems }),
         };
-        const approved = amendments.approve(row, actor, time, revision, request, state, result, simulator.get(row.payment_id), draft.amount);
+        const approved = amendments.approve(row, actor, time, revision, request, state, result, payments.get(row.payment_id), draft.amount);
         auditLog.record({
           actorRole: actor.role,
           actorPartnerId: actor.partnerId,
@@ -1096,6 +1100,7 @@ export function openBooking({
         const row = persistHold({
           ...current, pickupAt: Date.parse(current.pickupAt), returnAt: Date.parse(current.returnAt),
         }, time, { channel: 'widget', language: current.language });
+        replaceCheckout.run(current.id);
         resumes.replace(session.id, row.id);
         return resumeState(resumes.read(token, time), time);
       });
@@ -1127,13 +1132,14 @@ export function openBooking({
     checkSimulatorPayment(id) {
       requireSimulatorPayment(id);
     },
-    paymentSession(id) {
+    stripe: payments.stripe,
+    paymentSession(id, provider = 'simulator') {
       return transaction(() => {
-        const payment = requireSimulatorPayment(id);
+        const payment = provider === 'simulator' ? requireSimulatorPayment(id) : payments.get(id, provider);
         const current = checkout(payment.checkout_id);
         const time = now();
         flushResumes(time);
-        const refund = simulator.refund(id);
+        const refund = payments.refund(id, provider);
         const checkoutUrl = assisted.get(current.id) ? assisted.demoCheckoutUrl(current.id) : undefined;
         return {
           status: describeCheckout(current, time).status,
@@ -1150,28 +1156,31 @@ export function openBooking({
     simulatePayment(id, input) {
       return transaction(() => {
         requireSimulatorPayment(id);
-        return simulator.pay(id, now(), input);
+        return payments.pay(id, now(), input);
       });
     },
     completeSimulatedPayment(id) {
       return transaction(() => {
         requireSimulatorPayment(id);
         const time = now();
-        simulator.pay(id, time, {});
+        payments.pay(id, time, {});
         return reconcilePayment(id, time);
       });
     },
     simulateRefund(id) {
       return transaction(() => {
         requireSimulatorPayment(id);
-        return simulator.startFullRefund(id, now());
+        return payments.startFullRefund(id, now());
       });
     },
     reconcilePayment(id) {
       if (typeof id !== 'string' || !uuid.test(id)) {
         throw new OperationError(400, 'Nieprawidłowy identyfikator płatności.');
       }
-      return transaction(() => reconcilePayment(id, now()));
+      return transaction(() => {
+        payments.get(id, 'simulator');
+        return reconcilePayment(id, now());
+      });
     },
     flushEmail: () => { transaction(() => flushResumes(now())); return emailOutbox.flush(); },
     reviewEmailAttempts: () => emailOutbox.review(),
@@ -1308,6 +1317,12 @@ export function openBooking({
         recordReturn.run(bookingId, actor.username, now());
         return equipmentReturn(selectStaffBooking.get(shopId, bookingId));
       });
+    },
+    unfulfilledRefunds(actor, shopId) {
+      management.accessible(actor, shopId);
+      return db.prepare(`SELECT p.id FROM payments p JOIN checkouts c ON c.id=p.checkout_id
+        WHERE c.shop_id=? AND c.status='refund_started'`).all(shopId)
+        .map(({ id }) => payments.refund(id)).filter(refund => refund.status !== 'completed');
     },
     staffBookings(actor, shopId) {
       const ids = shopId === undefined ? management.shops(actor).map(({ id }) => id) : [shopId];

@@ -5,6 +5,17 @@ export function t(polish, english) {
   return language === 'en' ? english : polish;
 }
 
+export function unfulfilledMessage(refund) {
+  if (refund?.status === 'failed') return t(
+    'Nie możemy zrealizować rezerwacji. Zwrot nie powiódł się. Skontaktuj się z wypożyczalnią.',
+    'We cannot fulfil your booking. The refund failed. Contact the shop.');
+  if (refund?.status === 'completed') return t(
+    'Nie możemy zrealizować rezerwacji. Zwróciliśmy pełną kwotę.',
+    'We cannot fulfil your booking. Your full refund is complete.');
+  return t('Nie możemy zrealizować Twojej rezerwacji. Zleciliśmy pełny zwrot płatności.',
+    'We cannot fulfil your booking. We have initiated a full refund.');
+}
+
 export function setRenterLanguage(value) {
   language = value === 'en' ? 'en' : 'pl';
   document.documentElement.lang = language;

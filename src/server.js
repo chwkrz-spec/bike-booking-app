@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { isIP } from 'node:net';
 import { pathToFileURL } from 'node:url';
+import { stripeSettings } from './stripe.js';
 import { openBooking } from './booking.js';
 import { OperationError } from './operation-error.js';
 import { clientIp, createSlidingWindowLimiter, RateLimitError } from './rate-limit.js';
@@ -153,6 +154,7 @@ export function createApp({
   operatorToken,
   verifyPayment,
   trustProxy = process.env.TRUST_PROXY === '1',
+  stripe,
 } = {}) {
   const loginIpLimiter = createSlidingWindowLimiter({ limit: 5, now });
   const loginAccountLimiter = createSlidingWindowLimiter({ limit: 5, now });
@@ -190,6 +192,7 @@ export function createApp({
     publicOrigin: canonicalOrigin,
     allowPartnerSimulator,
     verifyPayment,
+    stripe,
   });
   const { management, widgets } = booking;
 
@@ -392,7 +395,7 @@ export function createApp({
         if (shopCopy && method === 'POST') {
           return json(response, 200, management.copyConfiguration(actor, shopCopy[1], await staffBody(request)));
         }
-        const shopRoute = path.match(/^\/api\/staff\/shops\/([\w-]+)\/(settings|stock|catalog|bookings|renter-copy)$/);
+        const shopRoute = path.match(/^\/api\/staff\/shops\/([\w-]+)\/(settings|stock|catalog|bookings|unfulfilled-refunds|renter-copy)$/);
         if (shopRoute) {
           const [, shopId, resource] = shopRoute;
           if (resource === 'renter-copy') {
@@ -414,6 +417,7 @@ export function createApp({
             if (method === 'GET') return json(response, 200, management.stock(actor, shopId));
             if (method === 'POST') return json(response, 200, management.stock(actor, shopId, await staffBody(request)));
           }
+          if (method === 'GET' && resource === 'unfulfilled-refunds') return json(response, 200, booking.unfulfilledRefunds(actor, shopId));
           if (method === 'GET' && resource === 'bookings') return json(response, 200, booking.staffBookings(actor, shopId));
         }
       }
@@ -437,6 +441,30 @@ export function createApp({
       if (method === 'GET' && confirmation) return json(response, 200, booking.confirmation(confirmation[1]));
       const paymentFailure = path.match(/^\/api\/checkouts\/([\w-]+)\/payment-failure$/);
       if (method === 'GET' && paymentFailure) return json(response, 200, booking.paymentFailure(paymentFailure[1]));
+      if (path === '/api/stripe/webhook' && method === 'POST' && booking.stripe) {
+        const chunks = [];
+        let size = 0;
+        for await (const chunk of request) {
+          size += chunk.length;
+          if (size > 512_000) throw new OperationError(413, 'Za duże powiadomienie.');
+          chunks.push(chunk);
+        }
+        booking.stripe.notify(Buffer.concat(chunks), request.headers['stripe-signature']);
+        return json(response, 200, { received: true });
+      }
+      const stripePage = path.match(/^\/stripe\/(pay|result|status)\/([\w-]+)$/);
+      if (stripePage && method === 'GET') {
+        const [, action, id] = stripePage;
+        const state = booking.paymentSession(id, 'stripe');
+        if (action === 'status') return json(response, 200, state);
+        if (action === 'result') return await file(response, 'payment.html');
+        if (!booking.stripe) throw new OperationError(503, 'Brak konfiguracji Stripe.');
+        const location = await booking.stripe.start(id);
+        response.writeHead(303, { Location: location ?? '/stripe/result/' + id,
+          'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
+        return response.end();
+      }
+
       const simulated = path.match(/^\/api\/simulator\/payments\/([\w-]+)(?:\/(pay|complete))?$/);
       if (simulated && method === 'GET' && !simulated[2]) return json(response, 200, booking.paymentSession(simulated[1]));
       if (method === 'POST' && simulated?.[2] === 'pay') {
@@ -543,10 +571,19 @@ export function createApp({
     }
   });
 
+  let running;
+  server.flushPayments = () => {
+    if (!booking.stripe) return Promise.resolve();
+    return running ??= booking.stripe.flush().finally(() => { running = undefined; });
+  };
+  const paymentTimer = booking.stripe && setInterval(() => {
+    void server.flushPayments().catch(() => console.error('Sprawdź sesje i zwroty w panelu testowym Stripe.'));
+  }, 3000);
+  paymentTimer?.unref();
   server.flushEmail = async () => booking.flushEmail();
   const emailTimer = emailDelivery && setInterval(() => { void server.flushEmail().catch(error => console.error('Email delivery flush failed:', error)); }, 1000);
   emailTimer?.unref();
-  server.on('close', () => { clearInterval(emailTimer); void booking.close().catch(error => console.error('Email shutdown failed:', error)); });
+  server.once('close', () => { clearInterval(emailTimer); clearInterval(paymentTimer); void Promise.allSettled([running]).then(() => booking.close()).catch(error => console.error('Email shutdown failed:', error)); });
   return server;
 }
 
@@ -557,12 +594,15 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     apiKey: process.env.RESEND_API_KEY, account: process.env.RESEND_ACCOUNT, recipient: process.env.EMAIL_PILOT_RECIPIENT, sender: process.env.RESEND_SENDER,
     loseFirstResponse: process.env.EMAIL_SIMULATE_LOST_RESPONSE === '1',
   }) : undefined;
+  const stripe = stripeSettings(process.env, port);
   const publicOrigin = validateServerPublicOrigin(process.env.PUBLIC_ORIGIN, { allowInsecureLocal });
   if (emailDelivery) {
     validateEmailOrigin(publicOrigin, emailDelivery.sender.toLowerCase() === 'onboarding@resend.dev' && allowInsecureLocal);
   }
+  const databasePath = process.env.BOOKING_DATABASE ?? (stripe ? 'stripe-sandbox.sqlite' : 'booking.sqlite');
   const server = createApp({
-    databasePath: process.env.BOOKING_DATABASE ?? 'booking.sqlite',
+    databasePath,
+    stripe,
     emailDelivery,
     publicOrigin,
     operatorToken: process.env.EMAIL_OPERATOR_TOKEN,

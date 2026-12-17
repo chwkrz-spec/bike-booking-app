@@ -5,7 +5,7 @@ import { renterItem, renterShop } from './renter-language.js';
 import { generateToken, hashToken, tokenPattern } from './tokens.js';
 
 export function openBookingCancellations(db, {
-  policies, refunds, simulator, management, now, languageOf, itemsForBooking, allocationForBooking, canCancelBooking, auditLog,
+  policies, refunds, payments, management, now, languageOf, itemsForBooking, allocationForBooking, canCancelBooking, auditLog,
 }) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS booking_links (
@@ -62,8 +62,14 @@ export function openBookingCancellations(db, {
     return refunds.history(paymentId).filter((refund) => refund.reason === source + '-cancellation');
   }
 
+  function refundStatus(entries) {
+    if (entries.some(r => r.status === 'pending')) return 'pending';
+    if (entries.some(r => r.status === 'failed')) return 'failed';
+    if (entries.length) return 'completed';
+  }
+
   function refundedAmount(entries) {
-    return entries.reduce((total, refund) => total + refund.amount, 0);
+    return entries.filter(r => r.status !== 'failed').reduce((total, refund) => total + refund.amount, 0);
   }
 
   function view(booking, time, language = 'pl') {
@@ -90,7 +96,7 @@ export function openBookingCancellations(db, {
         cancelledAt: new Date(cancellation.cancelled_at).toISOString(),
         cancellationSource: cancellation.source,
         cancellationRefund: refundedAmount(entries),
-        ...(entries.length && { refundStatus: entries.at(-1).status }),
+        ...(entries.length && { refundStatus: refundStatus(entries) }),
       }),
     };
   }
@@ -115,7 +121,7 @@ export function openBookingCancellations(db, {
       throw new OperationError(409, 'Kwota zwrotu się zmieniła. Sprawdź aktualną kwotę przed anulowaniem.');
     }
     if (amount > 0) {
-      refunds.start(simulator.get(booking.payment_id), {
+      refunds.start(payments.get(booking.payment_id), {
         key: 'whole-booking-cancellation', reason: source + '-cancellation', amount, time, approvedBy,
       });
     }
@@ -144,9 +150,9 @@ export function openBookingCancellations(db, {
       const { paymentId } = refund;
       const cancellation = partnerCancelled.get(paymentId);
       if (!cancellation) return;
-      const amount = refunds.remaining(paymentId, cancellation.total);
+      const amount = Math.min(refund.amount, refunds.remaining(paymentId, cancellation.total));
       if (amount === 0) return;
-      refunds.start(simulator.get(paymentId), {
+      refunds.start(payments.get(paymentId), {
         key: 'partner-cancellation-after-failure:' + refund.id, reason: 'partner-cancellation', amount, time,
         approvedBy: refunds.getByKey(paymentId, 'whole-booking-cancellation')?.approvedBy,
       });
@@ -182,11 +188,12 @@ export function openBookingCancellations(db, {
       const { canRefund } = management.accessible(actor, booking.shop_id);
       const canCancel = canRefund && canCancelBooking(booking);
       const cancellation = readCancellation.get(booking.booking_id);
+      const entries = cancellation && cancellationRefunds(booking.payment_id, cancellation.source);
       return {
         canCancel,
         ...(canCancel && { partnerCancellationRefund: refunds.remaining(booking.payment_id, booking.total) }),
         canMarkNoShow: canMarkNoShow(booking, time),
-        ...(cancellation && { cancellationRefund: refundedAmount(cancellationRefunds(booking.payment_id, cancellation.source)) }),
+        ...(cancellation && { cancellationRefund: refundedAmount(entries), refundStatus: refundStatus(entries) }),
       };
     },
     staffRefunds(actor, id) {
