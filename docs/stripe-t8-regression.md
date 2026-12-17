@@ -7,11 +7,13 @@
 | Kryterium #40 | Wynik |
 | --- | --- |
 | A. Anulowanie przez prywatny link | **Zaliczone kartą.** Z wpłaty 100 PLN zwrócono raz 40 PLN. Stripe potwierdził korektę prowizji z 5 do 3 PLN. [Podział kwot](stripe-results.md#wyniki-po-stronie-stripe) |
-| B. Pełny zwrot przez obsługę (ADR-0004) | Tylko lokalnie. Potrzebna osobna rezerwacja w Stripe. |
-| C. Usunięcie pozycji przy odbiorze (ADR-0005) | Tylko lokalnie. Potrzebna kolejna rezerwacja w Stripe. |
-| Historia, stany zwrotów i opłaty obu kont | Częściowo. Dla A ustawienie `controller.fees.payer = application` wskazuje platformę, zgodnie z ADR-0001. Wypożyczalni potrącono tylko prowizję. Raport szczegółowy wymaga danych produkcyjnych, więc kwota opłaty Stripe jest nieznana. Dla B i C pozostaje porównanie historii i stanów z oboma kontami. |
+| B. Pełny zwrot przez obsługę (ADR-0004) | **Zaliczone w środowisku testowym Stripe (sandbox).** Właściciel potwierdził pełny zwrot z inicjatywy wypożyczalni na osobnej rezerwacji. |
+| C. Usunięcie pozycji przy odbiorze (ADR-0005) | **Zaliczone w środowisku testowym Stripe.** Właściciel potwierdził zwrot za usunięcie sprzętu przy odbiorze na kolejnej rezerwacji. |
+| Historia, stany zwrotów i opłaty obu kont | W A ustawienie `controller.fees.payer = application` wskazuje platformę jako płatnika zgodnie z ADR-0001. Wypożyczalni potrącono prowizję platformy. W lokalnym przebiegu porównano historię i stany dla A, B i C. Dla B i C źródłem wyniku w Stripe jest potwierdzenie właściciela. Brak danych o szczegółowych ruchach salda i stanach pośrednich dla B i C oraz o kwotach opłat Stripe dla wszystkich trzech prób. |
 
-## Próba właściciela
+Właściciel potwierdził wykonanie prób B i C 17 grudnia 2026 r. na odrębnej instancji aplikacji z osobną bazą SQLite.
+
+## Instrukcja powtórzenia prób
 
 Po [konfiguracji konta i nasłuchu](stripe-connect-sandbox.md) użyj trzech osobnych rezerwacji godzinnych z widżetu. Każdą opłać kartą testową na 100 zł. Sprawdź potwierdzenie płatności przed wykonaniem danej czynności. Poniżej podano oczekiwane kwoty w PLN przed opłatami operatora. W każdej parze pierwsza kwota dotyczy wypożyczalni, druga platformy. Początkowy podział wynosi 95 / 5.
 

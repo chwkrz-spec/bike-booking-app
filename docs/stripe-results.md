@@ -1,6 +1,6 @@
 # Odbiór Stripe Connect
 
-Zakres próby określają [#31](https://github.com/chwkrz-spec/bike-booking-app/issues/31) i [#42](https://github.com/chwkrz-spec/bike-booking-app/issues/42). Odbiór lokalny obejmuje działającą aplikację, jej interfejs użytkownika (user interface) i publiczne żądania HTTP. Scenariusz kartowy 100/40 PLN w Stripe zaliczono. Pozostałe próby opisano poniżej.
+Zakres próby określają [#31](https://github.com/chwkrz-spec/bike-booking-app/issues/31) i [#42](https://github.com/chwkrz-spec/bike-booking-app/issues/42). Odbiór lokalny obejmuje działającą aplikację, jej interfejs użytkownika (user interface) i publiczne żądania HTTP. W środowisku testowym Stripe zaliczono trzy scenariusze kartowego odbioru finansowego #40.
 
 ## Wyniki lokalne
 
@@ -38,13 +38,13 @@ Na koncie testowym `controller.fees.payer = application` wskazuje platformę jak
 
 Checkout przekazuje listę dozwolonych metod przez `allowed_payment_method_types` i wyłącza automatyczne przeliczanie waluty (`adaptive_pricing[enabled]=false`). Płatność pozostała w PLN.
 
-[Odbiór finansowy #40](stripe-t8-regression.md) nadal wymaga dwóch osobnych prób w Stripe. Wynik 100/40 PLN nie potwierdza obu kanałów sprzedaży, BLIKA, odmowy i ponowienia, dostarczenia wiadomości, wygaszenia sesji ani odtworzenia po restarcie. W [pierwotnej kontroli](stripe-connect-sandbox.md#wynik-sprawdzenia-środowiska-testowego-16-grudnia-2026) uprawnienie `blik_payments` pozostawało nieaktywne lub nieprzyznane.
+17 grudnia 2026 r. właściciel potwierdził, że na dwóch osobnych rezerwacjach w Stripe zaliczył pełny zwrot z inicjatywy wypożyczalni oraz zwrot za sprzęt usunięty przy odbiorze. Szczegóły zakresu potwierdzenia i dostępności danych o saldzie są w [raporcie #40](stripe-t8-regression.md). Kanały sprzedaży, BLIK, odmowa i ponowienie, dostarczenie wiadomości, wygaszenie sesji i odtworzenie po restarcie podlegają osobnemu odbiorowi #42. W [pierwotnej kontroli](stripe-connect-sandbox.md#wynik-sprawdzenia-środowiska-testowego-16-grudnia-2026) uprawnienie `blik_payments` pozostawało nieaktywne lub nieprzyznane.
 
 ## Jak powtórzyć próbę
 
 1. W testowym panelu Stripe wybierz skonfigurowane konto fikcyjnej wypożyczalni rowerów (Rental Business) z krajem `PL`. Sprawdź `card_payments` i `charges_enabled`. Uruchom kontrolę uprawnień, nasłuch Stripe CLI i aplikację z osobną bazą SQLite według [instrukcji konfiguracji](stripe-connect-sandbox.md#uruchomienie-lokalne). Przy nieaktywnym BLIKU ustaw `STRIPE_BLIK=0`.
 2. Otwórz [widżet](http://127.0.0.1:3036/) i [panel obsługi](http://127.0.0.1:3036/staff). Ustaw 40% zwrotu za późne anulowanie. Weź godzinę wynajmu za 100 PLN z odbiorem za mniej niż 24 godziny. Sprawdź sprzedawcę, kwotę i warunki przed opłaceniem testową kartą. Zweryfikuj podpisane zdarzenie i pojedyncze potwierdzenie rezerwacji (Booking). Anuluj przez prywatny link. Powtórz ze świeżą rezerwacją przygotowaną przez obsługę. Gdy `blik_payments` będzie aktywne po obu stronach, włącz `STRIPE_BLIK=1` i powtórz próbę 100/40 PLN BLIKIEM.
-3. Dla obu kont porównaj płatność bezpośrednią (direct charge), zwrot i ruchy salda. Przed opłatami oczekujemy podziału 95 PLN dla wypożyczalni i 5 PLN dla platformy. Zwrot 40 PLN powinien obciążyć obie strony odpowiednio o 38 PLN i 2 PLN, pozostawiając 57 PLN i 3 PLN. Sprawdź pełny zwrot i zmianę przy odbiorze osobno. [Scenariusze rozliczeń i porównanie opłat](stripe-t8-regression.md#próba-właściciela)
+3. Dla obu kont porównaj płatność bezpośrednią (direct charge), zwrot i ruchy salda. Przed opłatami oczekujemy podziału 95 PLN dla wypożyczalni i 5 PLN dla platformy. Zwrot 40 PLN powinien obciążyć obie strony odpowiednio o 38 PLN i 2 PLN, pozostawiając 57 PLN i 3 PLN. Sprawdź pełny zwrot i zmianę przy odbiorze osobno. [Scenariusze rozliczeń i porównanie opłat](stripe-t8-regression.md#instrukcja-powtórzenia-prób)
 4. Sprawdź w obu kanałach przerwanie i wznowienie bez przesunięcia terminu, powrót przed i po powiadomieniu, zamknięcie przeglądarki bez powrotu, odmowę, wygaśnięcie, późną wpłatę, konflikt o ostatnią sztukę, zastąpienie linku oraz ponowienie zdarzenia po restarcie. Porównaj stan aplikacji, wiadomości i liczbę operacji w Stripe. [Scenariusze niezawodności](stripe-t9-regression.md#do-sprawdzenia-na-koncie-testowym-po-36)
 5. Zapisz wyniki osobno dla każdej metody i kanału w [#42](https://github.com/chwkrz-spec/bike-booking-app/issues/42), z odsyłaczem z [#31](https://github.com/chwkrz-spec/bike-booking-app/issues/31). Wystarczą kwoty, stany, liczba operacji i opis rozbieżności. Pomiń sekrety, dane osób wynajmujących sprzęt i prywatne linki.
 
