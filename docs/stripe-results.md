@@ -4,7 +4,7 @@ Zakres próby określają [#31](https://github.com/chwkrz-spec/bike-booking-app/
 
 ## Wyniki lokalne
 
-Pełne zestawy uruchomiono po poprawce Checkout (`2f43083`), w Node.js 24.14.1. Testy korzystały z symulatora i kontrolowanych odpowiedzi Stripe.
+17 grudnia 2026 r. ponownie uruchomiono oba pełne zestawy w Node.js 24.14.1. Sprawdzona rewizja (commit) `32e3cc8` zawiera poprawkę Checkout `2f43083` i bazuje na `main` z rewizji `d62246f`. Testy korzystały z symulatora i kontrolowanych odpowiedzi Stripe.
 
 | Polecenie | Wynik |
 | --- | --- |
@@ -36,9 +36,23 @@ Testy regresji po przeglądzie (review) potwierdziły także:
 
 Na koncie testowym `controller.fees.payer = application` wskazuje platformę jako płatnika opłaty Stripe. Na saldzie wypożyczalni jedynym potrąceniem była prowizja platformy. Wynik jest zgodny z założeniem ADR-0001 dotyczącym płatnika w tej próbie. **Kwota opłaty Stripe pozostaje niepotwierdzona**, ponieważ raport szczegółowy wymaga danych produkcyjnych. Nie można zatem ustalić kwoty netto platformy.
 
+Próbę wykonano z widżetu na fikcyjnym polskim koncie połączonym (connected account) i z odrębną bazą SQLite. Stripe CLI przekazał podpisane powiadomienie konta, a aplikacja zwróciła HTTP 200. Prywatny link otworzył potwierdzoną rezerwację i umożliwił zwrot.
+
 Checkout przekazuje listę dozwolonych metod przez `allowed_payment_method_types` i wyłącza automatyczne przeliczanie waluty (`adaptive_pricing[enabled]=false`). Płatność pozostała w PLN.
 
 17 grudnia 2026 r. właściciel potwierdził, że na dwóch osobnych rezerwacjach w Stripe zaliczył pełny zwrot z inicjatywy wypożyczalni oraz zwrot za sprzęt usunięty przy odbiorze. Szczegóły zakresu potwierdzenia i dostępności danych o saldzie są w [raporcie #40](stripe-t8-regression.md). Kanały sprzedaży, BLIK, odmowa i ponowienie, dostarczenie wiadomości, wygaszenie sesji i odtworzenie po restarcie podlegają osobnemu odbiorowi #42. W [pierwotnej kontroli](stripe-connect-sandbox.md#wynik-sprawdzenia-środowiska-testowego-16-grudnia-2026) uprawnienie `blik_payments` pozostawało nieaktywne lub nieprzyznane.
+
+## Stan zgłoszeń po weryfikacji
+
+| Zgłoszenie | Wynik |
+| --- | --- |
+| [#36](https://github.com/chwkrz-spec/bike-booking-app/issues/36) | Skonfigurowano testowe konto polskiej wypożyczalni, odrębną bazę i nasłuch podpisanych powiadomień. Płatność kartą przeszła. |
+| [#37](https://github.com/chwkrz-spec/bike-booking-app/issues/37) | Karta z widżetu, wpłata 100 PLN, potwierdzona rezerwacja i działający prywatny link. |
+| [#38](https://github.com/chwkrz-spec/bike-booking-app/issues/38) | Przeszła ścieżka przy niedostępności BLIKA. Płatność i odmowa są nieweryfikowalne do czasu aktywacji `blik_payments` na obu kontach. [Przeszkoda i ponowienie](stripe-connect-sandbox.md#blik-przeszkoda-i-ponowienie) |
+| [#39](https://github.com/chwkrz-spec/bike-booking-app/issues/39) | Lokalny test obsługi przeszedł. Brakuje przejścia przez prywatny link obsługi z płatnością na koncie Stripe oraz potwierdzenia terminu i wspólnej dostępności w tej próbie. |
+| [#40](https://github.com/chwkrz-spec/bike-booking-app/issues/40) | Zaliczono trzy próby finansowe. [Raport podaje dostępne szczegóły i luki w danych o saldzie](stripe-t8-regression.md). |
+| [#41](https://github.com/chwkrz-spec/bike-booking-app/issues/41) | Regresje przeszły lokalnie. Brakuje dowodów na zachowanie obu kanałów w Stripe przy wygaśnięciu i spóźnionej wpłacie, zamknięciu strony, powtórzeniu zdarzenia i restarcie, wraz z weryfikacją wiadomości i zwrotów. |
+| [#42](https://github.com/chwkrz-spec/bike-booking-app/issues/42) i [#31](https://github.com/chwkrz-spec/bike-booking-app/issues/31) | Pełne zestawy testów i instrukcja są dostępne. Do końcowego odbioru pozostają #39 i #41. |
 
 ## Jak powtórzyć próbę
 
