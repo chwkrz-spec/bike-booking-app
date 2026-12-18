@@ -70,6 +70,12 @@ function enforceStaffCsrf(request, { canonicalOrigin, allowBasicCompatibility = 
 }
 
 
+const staffPages = new Map([
+  ['/staff', 'staff.html'],
+  ['/staff/owner-day', 'owner-day.html'],
+  ['/staff/owner-dashboard', 'owner-dashboard.html'],
+]);
+
 const assets = new Map([
   ['/assets/styles.css', ['styles.css', 'text/css']],
   ['/assets/common.js', ['common.js', 'text/javascript']],
@@ -80,6 +86,8 @@ const assets = new Map([
   ['/assets/widget-popup.js', ['widget-popup.js', 'text/javascript']],
   ['/assets/payment.js', ['payment.js', 'text/javascript']],
   ['/assets/booking.js', ['booking.js', 'text/javascript']],
+  ['/assets/owner-day.js', ['owner-day.js', 'text/javascript']],
+  ['/assets/owner-day.css', ['owner-day.css', 'text/css']],
   ['/assets/staff.js', ['staff.js', 'text/javascript']],
   ['/assets/owner-dashboard.js', ['owner-dashboard.js', 'text/javascript']],
   ['/assets/owner-dashboard.css', ['owner-dashboard.css', 'text/css']],
@@ -274,23 +282,28 @@ export function createApp({
         }
       }
 
-      if (path === '/staff' || path === '/staff/owner-dashboard' || path.startsWith('/api/staff/')) {
+      if (staffPages.has(path) || path.startsWith('/api/staff/')) {
         const sessionActor = management.authenticateSession(cookieValue(request.headers.cookie, sessionCookieName));
         const basicActor = !sessionActor && allowBasicAuth ? management.authenticateBasic(request.headers.authorization) : null;
         const baseActor = sessionActor ?? basicActor;
         const actor = baseActor && { ...baseActor, ip: clientIp(request, { trustProxy }) };
         const authMethod = sessionActor ? 'session' : basicActor ? 'basic' : null;
-        if ((path === '/staff' || path === '/staff/owner-dashboard') && method === 'GET') {
+        if (staffPages.has(path) && method === 'GET') {
           if (!actor) {
             if (allowBasicAuth) {
               response.setHeader('WWW-Authenticate', 'Basic realm="Panel pokazowy"');
               return json(response, 401, { error: 'Wymagane logowanie obsługi.' });
             }
-            return await file(response, path === '/staff' ? 'staff.html' : 'owner-dashboard.html');
+            return await file(response, staffPages.get(path));
           }
-          if (path === '/staff') return await file(response, 'staff.html');
-          if (actor.role !== 'owner') throw new OperationError(403, 'Brak uprawnień do panelu właściciela.');
-          return await file(response, 'owner-dashboard.html');
+          if (path === '/staff' && actor.role === 'owner' && url.searchParams.get('view') !== 'operations') {
+            response.writeHead(302, { Location: '/staff/owner-day', 'Cache-Control': 'no-store' });
+            return response.end();
+          }
+          if (path !== '/staff' && actor.role !== 'owner') {
+            throw new OperationError(403, 'Brak uprawnień do panelu właściciela.');
+          }
+          return await file(response, staffPages.get(path));
         }
         if (!actor) {
           if (allowBasicAuth) response.setHeader('WWW-Authenticate', 'Basic realm="Panel pokazowy"');
@@ -301,6 +314,9 @@ export function createApp({
         }
         if (path === '/api/staff/session' && method === 'GET') {
           return json(response, 200, { partnerId: actor.partnerId, username: actor.username, role: actor.role });
+        }
+        if (path === '/api/staff/owner-day' && method === 'GET') {
+          return json(response, 200, booking.ownerDay(actor, url.searchParams.get('shopId')));
         }
         if (path === '/api/staff/owner-dashboard' && method === 'GET') {
           return json(response, 200, booking.ownerDashboard(actor, Object.fromEntries(url.searchParams)));

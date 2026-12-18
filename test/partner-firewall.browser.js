@@ -182,7 +182,7 @@ test('Panel /staff i /staff-checkout dla prawdziwego Partnera działają bez sym
   const staff = await browser.newPage({ httpCredentials: { username: 'partner-owner', password: 'partner-password' } });
   staff.setDefaultTimeout(5000);
 
-  await staff.goto(`${app.origin}/staff`);
+  await staff.goto(`${app.origin}/staff?view=operations`);
   const form = staff.getByRole('region', { name: 'Rezerwacja przygotowana przez obsługę' });
   await form.getByLabel('Termin odbioru').selectOption('2027-01-15T14:00:00.000Z');
   await form.getByLabel('Termin zwrotu').selectOption('2027-01-15T15:30:00.000Z');

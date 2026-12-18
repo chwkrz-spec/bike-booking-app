@@ -1,3 +1,4 @@
+import { openOwnerDay } from './owner-day.js';
 import { openEmailOutbox } from './email-delivery.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
@@ -791,6 +792,19 @@ export function openBooking({
     }),
   });
 
+  const ownerDay = openOwnerDay({
+    management, now,
+    bookingsFor: (shopId) => listBookings.all(shopId).map((saved) => {
+      const row = amendedBooking(saved);
+      return {
+        id: row.booking_id, status: row.status, pickupAt: row.pickup_at, returnAt: row.return_at,
+        pickedUpAt: row.assigned_at, returnedAt: row.returned_at,
+        renter: { email: row.email || null, phone: row.phone || null },
+        items: allocatedItems(row).map(({ kind, name, quantity }) => ({ kind, name, quantity })),
+      };
+    }),
+  });
+
   function startPaymentForCheckout(id, input) {
     const time = now();
     flushResumes(time);
@@ -829,6 +843,7 @@ export function openBooking({
   }
 
   return {
+    ownerDay: (actor, shopId) => transaction(() => ownerDay(actor, shopId), { readOnly: true }),
     ownerDashboard: (actor, filters) => transaction(() => ownerDashboard(actor, filters), { readOnly: true }),
     management,
     cancellationPolicy: (actor, input) => transaction(() => policies.settings(actor, input)),

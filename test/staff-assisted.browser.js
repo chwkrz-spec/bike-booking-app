@@ -9,7 +9,7 @@ test('Obsługa wysyła link, a gość potwierdza rezerwację w tym samym oknie c
   t.after(() => browser.close());
   const staff = await browser.newPage({ httpCredentials: { username: 'obsluga', password: 'showcase-credentials' } });
   staff.setDefaultTimeout(5000);
-  await staff.goto(app.origin + '/staff');
+  await staff.goto(app.origin + '/staff?view=operations');
   const form = staff.getByRole('region', { name: 'Rezerwacja przygotowana przez obsługę' });
   await form.getByLabel('Termin odbioru').selectOption('2027-01-15T14:00:00.000Z');
   await form.getByLabel('Termin zwrotu').selectOption('2027-01-15T15:30:00.000Z');
@@ -46,7 +46,7 @@ test('Obsługa poprawia wysłany link w panelu, a klient może zapłacić przez 
   t.after(() => browser.close());
   const staff = await browser.newPage({ httpCredentials: { username: 'obsluga', password: 'showcase-credentials' } });
   staff.setDefaultTimeout(5000);
-  await staff.goto(app.origin + '/staff');
+  await staff.goto(app.origin + '/staff?view=operations');
   const form = staff.getByRole('region', { name: 'Rezerwacja przygotowana przez obsługę' });
   await form.getByLabel('Termin odbioru').selectOption('2027-01-15T14:00:00.000Z');
   await form.getByLabel('Termin zwrotu').selectOption('2027-01-15T15:30:00.000Z');

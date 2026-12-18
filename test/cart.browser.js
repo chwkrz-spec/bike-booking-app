@@ -10,7 +10,7 @@ test('Obsługa ustawia zapas i przydziela rowery przy odbiorze koszyka z akcesor
   const staff = await browser.newPage({
     httpCredentials: { username: 'obsluga', password: 'showcase-credentials' },
   });
-  await staff.goto(app.origin + '/staff');
+  await staff.goto(app.origin + '/staff?view=operations');
   const stock = staff.getByLabel('Kask', { exact: true });
   await stock.fill('1', { timeout: 5000 });
   await stock.locator('..').getByRole('button', { name: 'Zapisz ilość' }).click();
