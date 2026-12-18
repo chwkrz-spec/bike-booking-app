@@ -214,14 +214,14 @@ test('Wczorajsze spóźnione przyjęcie wymaga uwagi do czasu zapisania przyjęc
   await owner.getByRole('region', { name: 'Odbiory i przyjęcia' }).getByText('Przyjęcie potwierdzone').waitFor();
 });
 
-async function confirmCalendarBooking(post, date) {
+async function confirmCalendarBooking(post, date, email = 'seed@example.test') {
   const hold = await post('/api/checkouts', {
     shopId: 'warszawa-demo', slotId: date + 'T14:00:00.000Z', returnAt: date + 'T15:00:00.000Z',
     items: [{ itemId: 'rower-turystyczny', quantity: 1 }],
   });
   assert.equal(hold.status, 201);
   const payment = await post('/api/checkouts/' + hold.body.id + '/payment', {
-    email: 'seed@example.test', phone: '+48 500 123 456', riderHeight: 176, acceptedTerms: true,
+    email, phone: '+48 500 123 456', riderHeight: 176, acceptedTerms: true,
   });
   const paymentId = payment.body.paymentUrl.split('/').at(-1);
   await post('/api/simulator/payments/' + paymentId + '/pay');
@@ -401,4 +401,120 @@ test('Próba zapisania odbioru po wydaniu przez inną osobę pokazuje zapisany w
   await details.getByText('Wydane rowery: TOUR-42').waitFor();
   assert.equal(await count.innerText(), 'Spóźnione odbiory\n0');
   assert.equal(await details.getByLabel('Rower turystyczny 1').count(), 0);
+});
+
+test('Otwarty Plan dnia aktualizuje spóźnienia i zapis obsługi, zachowując rozpoczęty przydział', async (t) => {
+  const app = await startTestApp(t);
+  const post = (path, body = {}) => app.request(path, { method: 'POST', body });
+  assert.equal((await app.request('/api/staff/shops/warszawa-demo/stock', {
+    method: 'POST', headers: { Authorization: staffAuthorization },
+    body: { itemId: 'rower-turystyczny', quantity: 2 },
+  })).status, 200);
+  await confirmCalendarBooking(post, '2027-01-15', 'draft@example.test');
+  const otherBooking = await confirmCalendarBooking(post, '2027-01-15', 'staff@example.test');
+  app.advance(57);
+
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const httpCredentials = { username: 'obsluga', password: 'showcase-credentials' };
+  const staff = await browser.newPage({ httpCredentials });
+  const owner = await browser.newPage({ httpCredentials });
+  staff.setDefaultTimeout(4000);
+  owner.setDefaultTimeout(4000);
+  await owner.clock.install();
+  await staff.goto(app.origin + '/staff?view=operations');
+  await owner.goto(app.origin + '/staff/owner-day?date=2027-01-15');
+
+  const schedule = owner.getByRole('region', { name: 'Odbiory i przyjęcia' });
+  const draft = schedule.getByRole('listitem').filter({ hasText: 'draft@example.test' });
+  const other = schedule.getByRole('listitem').filter({ hasText: 'staff@example.test' });
+  await draft.filter({ hasText: 'Planowany odbiór' }).getByRole('button', { name: 'Szczegóły' }).click();
+  const details = owner.getByRole('dialog', { name: 'Odbiór · 15:00' });
+  await details.getByText('Przydziel rowery').click();
+  const field = details.getByLabel('Rower turystyczny 1');
+  await field.fill('TOUR-12');
+
+  app.advance(1);
+  await owner.clock.fastForward(60_000);
+  await details.getByText('Spóźniony odbiór', { exact: true }).waitFor();
+  assert.equal(await field.inputValue(), 'TOUR-12');
+  await other.getByText('Spóźniony odbiór').waitFor({ state: 'attached' });
+
+  const row = staff.getByRole('row').filter({ hasText: otherBooking });
+  await row.getByText('Przydziel rowery').click();
+  await row.getByLabel('Rower turystyczny 1').fill('TOUR-34');
+  await row.getByRole('button', { name: 'Zapisz przydział' }).click();
+  await row.getByText('Wydane rowery: TOUR-34').waitFor();
+  await owner.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await other.getByText('Odbiór potwierdzony').waitFor({ state: 'attached' });
+  assert.equal(await field.inputValue(), 'TOUR-12');
+  assert.equal(await owner.locator('#day-date').getAttribute('datetime'), '2027-01-15');
+  assert.equal(await owner.getByLabel('Punkt', { exact: true }).inputValue(), 'warszawa-demo');
+
+  await details.getByRole('button', { name: 'Zapisz przydział' }).click();
+  await details.getByText('Wydane rowery: TOUR-12').waitFor();
+  await draft.getByText('Odbiór potwierdzony').waitFor({ state: 'attached' });
+});
+
+test('Opóźnione odświeżenie nie cofa wybranego dnia, a Dzisiaj przechodzi przez północ w Warszawie', async (t) => {
+  const app = await startTestApp(t);
+  const post = (path, body = {}) => app.request(path, { method: 'POST', body });
+  await confirmCalendarBooking(post, '2027-01-15');
+  await confirmCalendarBooking(post, '2027-01-16');
+
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const owner = await browser.newPage({
+    httpCredentials: { username: 'obsluga', password: 'showcase-credentials' },
+    timezoneId: 'America/Los_Angeles',
+  });
+  owner.setDefaultTimeout(4000);
+  await owner.clock.install();
+  await owner.goto(app.origin + '/staff');
+  const day = (date) => owner.locator('#day-date[datetime="' + date + '"]');
+  await day('2027-01-15').waitFor();
+
+  const captured = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const delivered = Promise.withResolvers();
+  const isDay = (url) => new URL(url).pathname === '/api/staff/owner-day';
+  await owner.route((url) => isDay(url), async (route) => {
+    try {
+      const response = await route.fetch();
+      captured.resolve();
+      await release.promise;
+      await route.fulfill({ response });
+    } catch (error) {
+      captured.reject(error);
+      throw error;
+    } finally {
+      delivered.resolve();
+    }
+  }, { times: 1 });
+  try {
+    const periodic = owner.waitForRequest((request) => isDay(request.url()));
+    await owner.clock.fastForward(60_000);
+    await periodic;
+    await captured.promise;
+    await owner.getByRole('button', { name: 'Następny dzień' }).click();
+    await day('2027-01-16').waitFor();
+  } finally {
+    release.resolve();
+  }
+  await delivered.promise;
+  await owner.evaluate(() => new Promise(requestAnimationFrame));
+  assert.ok(await day('2027-01-16').isVisible());
+
+  await owner.getByRole('button', { name: 'Kalendarz' }).click();
+  const calendar = owner.getByRole('dialog', { name: 'Kalendarz' });
+  app.advance(24 * 60 + 10 * 60);
+  await owner.clock.fastForward(60_000);
+  await calendar.locator('[aria-current=date]').getByText('17', { exact: true }).waitFor();
+  assert.equal(await calendar.locator('[aria-pressed=true]').textContent(), '16');
+  await owner.keyboard.press('Escape');
+  await owner.getByRole('button', { name: 'Dzisiaj', exact: true }).click();
+  await day('2027-01-17').waitFor();
+  app.advance(24 * 60);
+  await owner.clock.fastForward(60_000);
+  await day('2027-01-18').waitFor();
 });
