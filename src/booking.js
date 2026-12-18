@@ -1343,10 +1343,13 @@ export function openBooking({
         return { allocatedItems: items, substitutionRevision: revision + 1 };
       });
     },
-    returnEquipment(actor, shopId, bookingId) {
+    returnEquipment(actor, shopId, bookingId, { reportExisting = false } = {}) {
       return transaction(() => {
         const row = staffBooking(actor, shopId, bookingId);
-        if (row.returned_at !== null) return equipmentReturn(row);
+        if (row.returned_at !== null) {
+          const result = equipmentReturn(row);
+          return reportExisting ? { ...result, alreadyReturned: true } : result;
+        }
         if (row.status !== 'confirmed' || !row.assigned_items) {
           throw new OperationError(409, 'Zwrot można odnotować po wydaniu sprzętu.');
         }

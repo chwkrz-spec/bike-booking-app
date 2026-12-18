@@ -1,5 +1,5 @@
-import { bindStaffAuth, formatTimeOnly, get, request, showError } from './common.js';
-import { pickupControls } from './staff-equipment.js';
+import { bindStaffAuth, formatTimeOnly, get, request, showError, warsawDateKey } from './common.js';
+import { equipmentReturnControl, pickupControls } from './staff-equipment.js';
 
 const dateFormat = new Intl.DateTimeFormat('pl-PL', {
   timeZone: 'Europe/Warsaw', weekday: 'long', year: 'numeric', month: 'long', day: 'numeric',
@@ -152,6 +152,10 @@ function renderBookingControls(operation, booking, saves) {
     const pickup = pickupControls(booking, saves);
     if (pickup) detailActions.append(pickup);
   }
+  if (operation.type === 'return') {
+    const equipmentReturn = equipmentReturnControl(booking, saves, { ownerDay: true });
+    if (equipmentReturn) detailActions.append(equipmentReturn);
+  }
 }
 
 async function loadBookingControls(context, operation) {
@@ -189,8 +193,15 @@ function saves(form, action, context, operation) {
       const data = await refreshDay(selectedDate, { keepDetails: true });
       if (!isOpen(context)) return;
       if (!data) throw new Error('Nie udało się odświeżyć Planu dnia.');
-      const updated = [...data.operations, ...data.attention.map((entry) => entry.operation)]
-        .find((entry) => entry?.bookingId === operation.bookingId && entry.type === operation.type);
+      const matchesOperation = (entry) => entry?.bookingId === operation.bookingId && entry.type === operation.type;
+      let updated = [...data.operations, ...data.attention.map((entry) => entry.operation)].find(matchesOperation);
+      const scheduledDate = warsawDateKey(operation.scheduledAt);
+      if (!updated && operation.type === 'return' && scheduledDate !== data.date) {
+        const params = new URLSearchParams({ shopId: context.shopId, date: scheduledDate });
+        const scheduledDay = await request('/api/staff/owner-day?' + params);
+        if (!isOpen(context)) return;
+        updated = scheduledDay.operations.find(matchesOperation);
+      }
       if (!updated) {
         detailActions.replaceChildren();
         get('day-details-status').textContent = 'Operacja zmieniła się i nie jest już widoczna w tym Planie dnia.';

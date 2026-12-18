@@ -138,6 +138,21 @@ export function pickupControls(booking, saves, refreshShop) {
   return details;
 }
 
+export function equipmentReturnControl(booking, saves, { refreshShop, ownerDay = false } = {}) {
+  if (!booking.canReturn) return null;
+  const form = document.createElement('form');
+  submit(form, ownerDay ? 'Potwierdź przyjęcie' : 'Potwierdź zwrot sprzętu');
+  saves(form, async () => {
+    if (!window.confirm('Czy cały sprzęt z rezerwacji wrócił do punktu?')) return;
+    const result = await request('/api/staff/shops/' + booking.shopId + '/bookings/' + booking.id + '/return',
+      ownerDay ? { reportExisting: true } : {});
+    await refreshShop?.();
+    if (result.alreadyReturned) return 'Przyjęcie już potwierdzone';
+    return ownerDay ? 'Zapisano przyjęcie sprzętu.' : 'Zapisano zwrot sprzętu.';
+  });
+  return form;
+}
+
 export function equipmentOperations(booking, stock, saves, refreshShop) {
   const controls = document.createDocumentFragment();
   const path = '/api/staff/shops/' + booking.shopId + '/bookings/' + booking.id;
@@ -160,9 +175,8 @@ export function equipmentOperations(booking, stock, saves, refreshShop) {
 
   if (booking.overdue) notice('Sprzęt po terminie zwrotu');
   if (booking.equipmentReturn) notice('Sprzęt zwrócony · ' + formatInstant(booking.equipmentReturn.returnedAt));
-  if (booking.canReturn) {
-    action('Potwierdź zwrot sprzętu', '/return', 'Czy cały sprzęt z rezerwacji wrócił do punktu?', 'Zapisano zwrot sprzętu.');
-  }
+  const equipmentReturn = equipmentReturnControl(booking, saves, { refreshShop });
+  if (equipmentReturn) controls.append(equipmentReturn);
   if (booking.canMarkNoShow) {
     action('Oznacz No-Show', '/no-show', 'Czy klient nie odebrał sprzętu? Rezerwacja zostanie zamknięta bez zwrotu przedpłaty.', 'Oznaczono No-Show.');
   }
