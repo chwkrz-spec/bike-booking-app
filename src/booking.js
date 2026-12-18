@@ -14,6 +14,7 @@ import { openCancellationPolicies } from './cancellation-policy.js';
 import { openRefunds } from './refunds.js';
 import { category } from './catalog.js';
 import { openOwnerDashboard } from './owner-dashboard.js';
+import { openOwnerPayments, openPaymentFinances } from './owner-payments.js';
 import { OperationError } from './operation-error.js';
 import { openPayments, paymentUrl } from './payments.js';
 import { openShopManagement } from './shop-management.js';
@@ -787,8 +788,10 @@ export function openBooking({
     return { status: 'confirmed', bookingId };
   }
 
-  const ownerDashboard = openOwnerDashboard(db, {
-    management, refunds, now,
+  const paymentFinances = openPaymentFinances(db, refunds);
+  const ownerPayments = openOwnerPayments({ management, paymentFinances, now });
+  const ownerDashboard = openOwnerDashboard({
+    management, paymentFinances, now,
     bookingsFor: (shopId) => listBookings.all(shopId).map((saved) => {
       const row = amendedBooking(saved);
       return {
@@ -856,6 +859,7 @@ export function openBooking({
   return {
     ownerDay: (actor, shopId, date) => transaction(() => ownerDay(actor, shopId, date), { readOnly: true }),
     refundCases: refunds.cases,
+    ownerPayments: (actor, shopId) => transaction(() => ownerPayments(actor, shopId), { readOnly: true }),
     ownerDashboard: (actor, filters) => transaction(() => ownerDashboard(actor, filters), { readOnly: true }),
     management,
     cancellationPolicy: (actor, input) => transaction(() => policies.settings(actor, input)),

@@ -1,8 +1,5 @@
 import { OperationError } from './operation-error.js';
-
-const dateFormat = new Intl.DateTimeFormat('en-CA', {
-  timeZone: 'Europe/Warsaw', year: 'numeric', month: '2-digit', day: '2-digit',
-});
+import { warsawDateFilter } from './owner-payments.js';
 
 function validDate(value) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || value.startsWith('0000')) return false;
@@ -14,11 +11,7 @@ function dateFilter(from, to) {
   if ((from && !validDate(from)) || (to && !validDate(to)) || (from && to && from > to)) {
     throw new OperationError(400, 'Podaj prawidłowy zakres dat.');
   }
-  return (timestamp) => {
-    if (!from && !to) return true;
-    const date = dateFormat.format(timestamp);
-    return (!from || date >= from) && (!to || date <= to);
-  };
+  return warsawDateFilter({ from, to });
 }
 
 function reportOperation(booking, shop, timestamp) {
@@ -33,14 +26,7 @@ function byScheduledTime(left, right) {
   return left.scheduledAt.localeCompare(right.scheduledAt) || left.bookingId.localeCompare(right.bookingId);
 }
 
-export function openOwnerDashboard(db, { management, bookingsFor, refunds, now }) {
-  const capturedPayments = db.prepare(`
-    SELECT p.id, coalesce(p.paid_at,p.simulated_at) AS paid_at, coalesce(p.simulated_amount,c.total) AS amount
-    FROM checkouts c JOIN payments p ON p.checkout_id = c.id
-    WHERE c.shop_id = ? AND coalesce(p.paid_at,p.simulated_at) IS NOT NULL AND (
-      p.status = 'verified' OR EXISTS (SELECT 1 FROM refund_requests r WHERE r.payment_id = p.id)
-    )
-  `);
+export function openOwnerDashboard({ management, bookingsFor, paymentFinances, now }) {
   return function ownerDashboard(actor, { shopId, from, to }) {
     if (actor.role !== 'owner') throw new OperationError(403, 'Brak uprawnień do panelu właściciela.');
     if (shopId) management.accessible(actor, shopId);
@@ -57,14 +43,9 @@ export function openOwnerDashboard(db, { management, bookingsFor, refunds, now }
     const returns = [];
     const time = now();
     for (const shop of selected) {
-      for (const payment of capturedPayments.all(shop.id)) {
-        if (inDateRange(payment.paid_at)) finances.collected += payment.amount;
-        for (const refund of refunds.history(payment.id)) {
-          if (refund.status === 'completed' && inDateRange(Date.parse(refund.resolvedAt ?? refund.requestedAt))) {
-            finances.refunded += refund.amount;
-          }
-        }
-      }
+      const { collected, refunded } = paymentFinances(shop.id, inDateRange);
+      finances.collected += collected;
+      finances.refunded += refunded;
 
       for (const booking of bookingsFor(shop.id)) {
         if (inDateRange(booking.pickupAt)) counts[booking.status][booking.channel]++;
