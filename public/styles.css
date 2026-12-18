@@ -760,6 +760,14 @@ th, td { padding: 0.65rem; border-bottom: 1px solid #dce5dd; }
 :focus-visible { outline: 3px solid #476b9a; outline-offset: 2px; }
 
 /* Staff panel shared rules */
+.session-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+#session-identity { font-weight: 650; }
 .equipment-quantities > div, #staff-stock form { display: grid; gap: 0.5rem; align-items: center; }
 .equipment-quantities > div { grid-template-columns: minmax(0, 1fr) 5rem auto; }
 .equipment-quantities input, #staff-stock input { margin: 0; }

@@ -1,11 +1,73 @@
 import { createResendDelivery, validateEmailOrigin } from './email-delivery.js';
-import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { timingSafeEqual } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
+import { isIP } from 'node:net';
 import { pathToFileURL } from 'node:url';
 import { stripeSettings } from './stripe.js';
 import { openBooking } from './booking.js';
 import { OperationError } from './operation-error.js';
+import { clientIp, createSlidingWindowLimiter, RateLimitError } from './rate-limit.js';
+
+const mutatingMethods = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+
+export function validateServerPublicOrigin(origin, { allowInsecureLocal = false } = {}) {
+  if (typeof origin !== 'string' || !origin.trim()) {
+    throw new Error('PUBLIC_ORIGIN must be set to a valid HTTPS origin');
+  }
+  let url;
+  try {
+    url = new URL(origin);
+  } catch {
+    throw new Error('Invalid PUBLIC_ORIGIN');
+  }
+  const hostname = url.hostname;
+  const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(hostname);
+  const publicHost = hostname.includes('.') &&
+    !hostname.endsWith('.local') &&
+    !hostname.endsWith('.localhost') &&
+    !isIP(hostname.replace(/^\[|\]$/g, ''));
+  if (url.username || url.password || url.pathname !== '/' || url.search || url.hash ||
+      !(url.protocol === 'https:' && publicHost || allowInsecureLocal && loopback && ['http:', 'https:'].includes(url.protocol))) {
+    throw new Error('PUBLIC_ORIGIN must be a public HTTPS origin');
+  }
+  return url.origin;
+}
+
+function cookieValue(header, name) {
+  if (!header) return null;
+  for (const part of header.split(';')) {
+    const index = part.indexOf('=');
+    if (index < 0) continue;
+    if (part.slice(0, index).trim() === name) return part.slice(index + 1).trim();
+  }
+  return null;
+}
+
+function sessionCookieHeader(name, value, secure, maxAge) {
+  return `${name}=${value}; Path=/; HttpOnly; ${secure ? 'Secure; ' : ''}SameSite=Lax; Max-Age=${maxAge}`;
+}
+
+function enforceStaffCsrf(request, { canonicalOrigin, allowBasicCompatibility = false }) {
+  if (request.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'application/json') {
+    throw new OperationError(415, 'Prześlij dane w formacie JSON.');
+  }
+  const secFetchSite = request.headers['sec-fetch-site']?.trim().toLowerCase();
+  if (secFetchSite === 'cross-site') {
+    throw new OperationError(403, 'Żądanie międzywitrynowe zostało odrzucone.');
+  }
+  const expectedOrigin = canonicalOrigin ?? (request.headers.host ? `http://${request.headers.host}` : null);
+  const origin = request.headers.origin;
+  if (origin === undefined) {
+    if (!allowBasicCompatibility) {
+      throw new OperationError(403, 'Brak lub niezgodny nagłówek Origin.');
+    }
+    return;
+  }
+  if (!expectedOrigin || origin !== expectedOrigin) {
+    throw new OperationError(403, 'Brak lub niezgodny nagłówek Origin.');
+  }
+}
 
 
 const assets = new Map([
@@ -28,7 +90,7 @@ const assets = new Map([
   ['/assets/staff-widgets.js', ['staff-widgets.js', 'text/javascript']],
 ]);
 
-async function file(response, name, type = 'text/html', { widgetMode } = {}) {
+async function file(response, name, type = 'text/html', { widgetMode, noIndex } = {}) {
   const content = await readFile(new URL('../public/' + name, import.meta.url));
   let policy = "default-src 'self'; object-src 'none'; base-uri 'none'";
   if (widgetMode) policy += "; img-src 'self' https:";
@@ -38,14 +100,22 @@ async function file(response, name, type = 'text/html', { widgetMode } = {}) {
     'Cache-Control': 'no-store',
     'Referrer-Policy': 'no-referrer',
     'X-Content-Type-Options': 'nosniff',
+    ...(noIndex && { 'X-Robots-Tag': 'noindex, nofollow' }),
     'Content-Security-Policy': policy,
   });
   response.end(content);
 }
 
-function json(response, status, value) {
-  response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+function json(response, status, value, headers = {}) {
+  response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...headers });
   response.end(JSON.stringify(value));
+}
+
+function loginAccountKey(partnerId, username) {
+  if (typeof partnerId !== 'string' || !partnerId || typeof username !== 'string' || !username) {
+    return null;
+  }
+  return JSON.stringify([partnerId, username]);
 }
 
 async function body(request) {
@@ -76,12 +146,54 @@ export function createApp({
   staffPassword,
   demoOwners = [],
   allowSimulatedRefunds = false,
+  allowPartnerSimulator = false,
+  allowBasicAuth = false,
+  requireHttpsOrigin = false,
   emailDelivery,
   publicOrigin,
   operatorToken,
+  verifyPayment,
+  trustProxy = process.env.TRUST_PROXY === '1',
   stripe,
 } = {}) {
-  const booking = openBooking({ databasePath, now, staffPassword, demoOwners, emailDelivery, publicOrigin, stripe });
+  const loginIpLimiter = createSlidingWindowLimiter({ limit: 5, now });
+  const loginAccountLimiter = createSlidingWindowLimiter({ limit: 5, now });
+  const checkoutIpLimiter = createSlidingWindowLimiter({ limit: 10, now });
+  const holdRateLimitFor = (request) => {
+    const ip = clientIp(request, { trustProxy });
+    return {
+      onBeforeNewHold() {
+        const check = checkoutIpLimiter.check(ip);
+        if (!check.allowed) {
+          throw new RateLimitError(
+            'Zbyt wiele utworzonych blokad rezerwacji. Spróbuj ponownie za chwilę.',
+            check.retryAfterSeconds,
+          );
+        }
+      },
+      onNewHold() {
+        checkoutIpLimiter.record(ip);
+      },
+    };
+  };
+  const canonicalOrigin = requireHttpsOrigin
+    ? validateServerPublicOrigin(publicOrigin, { allowInsecureLocal: false })
+    : publicOrigin
+      ? new URL(publicOrigin).origin
+      : undefined;
+  const secureSession = typeof canonicalOrigin === 'string' && canonicalOrigin.startsWith('https://');
+  const sessionCookieName = secureSession ? '__Host-staff_session' : 'staff_session';
+  const booking = openBooking({
+    databasePath,
+    now,
+    staffPassword,
+    demoOwners,
+    emailDelivery,
+    publicOrigin: canonicalOrigin,
+    allowPartnerSimulator,
+    verifyPayment,
+    stripe,
+  });
   const { management, widgets } = booking;
 
   const server = createServer(async (request, response) => {
@@ -97,29 +209,99 @@ export function createApp({
         if (!operatorToken || supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) {
           return json(response, 401, { error: 'Wymagane logowanie operatora.' });
         }
+        if (path === '/api/operator/audit-log' && method === 'GET') {
+          return json(response, 200, booking.queryAuditLog({
+            partnerId: url.searchParams.get('partnerId') ?? undefined,
+            action: url.searchParams.get('action') ?? undefined,
+            beforeId: url.searchParams.get('beforeId') ?? undefined,
+            limit: url.searchParams.get('limit') ?? undefined,
+          }));
+        }
         if (path === '/api/operator/email-attempts' && method === 'GET') return json(response, 200, booking.reviewEmailAttempts());
         const emailAttempt = path.match(/^\/api\/operator\/email-attempts\/([^/]+)\/accept$/);
         if (emailAttempt && method === 'POST') {
           const input = await staffBody(request);
           if (typeof input.evidence !== 'string' || !input.evidence.trim() || input.evidence.length > 1000) throw new OperationError(400, 'Podaj dowód przyjęcia przez dostawcę.');
-          if (!booking.acceptEmailAttempt(decodeURIComponent(emailAttempt[1]), input.evidence.trim())) throw new OperationError(404, 'Nie znaleziono nieznanej próby.');
+          if (!booking.acceptEmailAttempt(decodeURIComponent(emailAttempt[1]), input.evidence.trim(), {
+            ip: clientIp(request, { trustProxy }),
+          })) throw new OperationError(404, 'Nie znaleziono nieznanej próby.');
           return json(response, 200, { accepted: true });
         }
         return json(response, 404, { error: 'Nie znaleziono strony.' });
       }
 
-      if (path === '/staff' || path === '/staff/owner-dashboard' || path.startsWith('/api/staff/')) {
-        const actor = management.authenticate(request.headers.authorization);
-        if (!actor) {
-          response.setHeader('WWW-Authenticate', 'Basic realm="Panel pokazowy"');
-          return json(response, 401, { error: 'Wymagane logowanie obsługi.' });
+      if (path === '/api/staff/login' || path === '/api/staff/logout') {
+        if (mutatingMethods.has(method)) {
+          enforceStaffCsrf(request, { canonicalOrigin, allowBasicCompatibility: false });
         }
-        if (method === 'GET' && path === '/staff') return await file(response, 'staff.html');
-        if (method === 'GET' && path === '/staff/owner-dashboard') {
+        if (path === '/api/staff/login' && method === 'POST') {
+          const { partnerId, username, password } = await staffBody(request);
+          const ip = clientIp(request, { trustProxy });
+          const accountKey = loginAccountKey(partnerId, username);
+          const ipCheck = loginIpLimiter.check(ip);
+          const accountCheck = accountKey ? loginAccountLimiter.check(accountKey) : { allowed: true, retryAfterSeconds: 0 };
+          if (!ipCheck.allowed || !accountCheck.allowed) {
+            const retryAfterSeconds = Math.max(ipCheck.retryAfterSeconds, accountCheck.retryAfterSeconds);
+            booking.auditLoginRateLimited({
+              partnerId,
+              username,
+              ip,
+              ipLimited: !ipCheck.allowed,
+              accountLimited: !accountCheck.allowed,
+              retryAfterSeconds,
+            });
+            throw new RateLimitError(
+              'Zbyt wiele nieudanych prób logowania. Spróbuj ponownie za chwilę.',
+              retryAfterSeconds,
+            );
+          }
+          const result = management.login({ partnerId, username, password, ip });
+          if (!result) {
+            loginIpLimiter.record(ip);
+            if (accountKey) loginAccountLimiter.record(accountKey);
+            return json(response, 401, { error: 'Nieprawidłowy identyfikator wypożyczalni, login lub hasło.' });
+          }
+          response.setHeader('Set-Cookie', sessionCookieHeader(sessionCookieName, result.token, secureSession, 43200));
+          return json(response, 200, result.session);
+        }
+        if (path === '/api/staff/logout' && method === 'POST') {
+          await staffBody(request);
+          management.logoutSession(cookieValue(request.headers.cookie, sessionCookieName), {
+            ip: clientIp(request, { trustProxy }),
+          });
+          response.setHeader('Set-Cookie', sessionCookieHeader(sessionCookieName, '', secureSession, 0));
+          return json(response, 200, { ok: true });
+        }
+      }
+
+      if (path === '/staff' || path === '/staff/owner-dashboard' || path.startsWith('/api/staff/')) {
+        const sessionActor = management.authenticateSession(cookieValue(request.headers.cookie, sessionCookieName));
+        const basicActor = !sessionActor && allowBasicAuth ? management.authenticateBasic(request.headers.authorization) : null;
+        const baseActor = sessionActor ?? basicActor;
+        const actor = baseActor && { ...baseActor, ip: clientIp(request, { trustProxy }) };
+        const authMethod = sessionActor ? 'session' : basicActor ? 'basic' : null;
+        if ((path === '/staff' || path === '/staff/owner-dashboard') && method === 'GET') {
+          if (!actor) {
+            if (allowBasicAuth) {
+              response.setHeader('WWW-Authenticate', 'Basic realm="Panel pokazowy"');
+              return json(response, 401, { error: 'Wymagane logowanie obsługi.' });
+            }
+            return await file(response, path === '/staff' ? 'staff.html' : 'owner-dashboard.html');
+          }
+          if (path === '/staff') return await file(response, 'staff.html');
           if (actor.role !== 'owner') throw new OperationError(403, 'Brak uprawnień do panelu właściciela.');
           return await file(response, 'owner-dashboard.html');
         }
-        if (path === '/api/staff/session' && method === 'GET') return json(response, 200, { role: actor.role });
+        if (!actor) {
+          if (allowBasicAuth) response.setHeader('WWW-Authenticate', 'Basic realm="Panel pokazowy"');
+          return json(response, 401, { error: 'Wymagane logowanie obsługi.' });
+        }
+        if (path.startsWith('/api/staff/') && mutatingMethods.has(method)) {
+          enforceStaffCsrf(request, { canonicalOrigin, allowBasicCompatibility: allowBasicAuth && authMethod === 'basic' });
+        }
+        if (path === '/api/staff/session' && method === 'GET') {
+          return json(response, 200, { partnerId: actor.partnerId, username: actor.username, role: actor.role });
+        }
         if (path === '/api/staff/owner-dashboard' && method === 'GET') {
           return json(response, 200, booking.ownerDashboard(actor, Object.fromEntries(url.searchParams)));
         }
@@ -163,6 +345,14 @@ export function createApp({
         const assignment = path.match(/^\/api\/staff\/members\/([\w-]+)\/assignments$/);
         if (assignment && method === 'POST') {
           return json(response, 200, management.assignment(actor, assignment[1], await staffBody(request)));
+        }
+        const memberPassword = path.match(/^\/api\/staff\/members\/([\w-]+)\/password$/);
+        if (memberPassword && method === 'POST') {
+          return json(response, 200, management.resetMemberPassword(actor, memberPassword[1], await staffBody(request)));
+        }
+        const memberStatus = path.match(/^\/api\/staff\/members\/([\w-]+)\/status$/);
+        if (memberStatus && method === 'POST') {
+          return json(response, 200, management.setMemberDisabled(actor, memberStatus[1], await staffBody(request)));
         }
         const amendment = path.match(/^\/api\/staff\/shops\/([\w-]+)\/bookings\/([\w-]+)\/(amendment|change)(\/preview)?$/);
         if (amendment && method === 'POST') {
@@ -240,6 +430,10 @@ export function createApp({
         return json(response, 200, booking.cancelRenterBooking(renterBooking[1], await staffBody(request)));
       }
 
+      const assistedCheckoutPayment = path.match(/^\/api\/staff-checkout\/([\w-]+)\/payment$/);
+      if (method === 'POST' && assistedCheckoutPayment) {
+        return json(response, 200, booking.startStaffPayment(assistedCheckoutPayment[1], await body(request)));
+      }
       const assistedCheckout = path.match(/^\/api\/staff-checkout\/([\w-]+)$/);
       if (method === 'GET' && assistedCheckout) return json(response, 200, booking.staffCheckout(assistedCheckout[1]));
 
@@ -326,7 +520,7 @@ export function createApp({
       if (method === 'POST' && widgetCheckout) {
         const selection = await body(request);
         const shopId = widgets.selectedShop(widgetCheckout[1], selection.shopId);
-        return json(response, 201, booking.hold({ ...selection, shopId }));
+        return json(response, 201, booking.hold({ ...selection, shopId }, holdRateLimitFor(request)));
       }
       if (method === 'GET' && path === '/api/offer') {
         return json(response, 200, booking.offer(
@@ -337,29 +531,40 @@ export function createApp({
           },
         ));
       }
-      if (method === 'POST' && path === '/api/checkouts') return json(response, 201, booking.hold(await body(request)));
+      if (method === 'POST' && path === '/api/checkouts') {
+        return json(response, 201, booking.hold(await body(request), holdRateLimitFor(request)));
+      }
       if (method === 'GET' && checkout) return json(response, 200, booking.checkout(checkout[1]));
 
-      if (method === 'GET' && /^\/booking\/[\w-]+$/.test(path)) return await file(response, 'booking.html');
+      if (method === 'GET' && /^\/booking\/[\w-]+$/.test(path)) {
+        return await file(response, 'booking.html', 'text/html', { noIndex: true });
+      }
       const widgetPage = path.match(/^\/widgets\/([\w-]+)(?:\/(inline|popup))?$/);
       if (method === 'GET' && widgetPage) {
         const [, widgetId, widgetMode = 'hosted'] = widgetPage;
         widgets.published(widgetId, widgetMode);
         return await file(response, 'widget.html', 'text/html', { widgetMode });
       }
-      if (method === 'GET' && /^\/checkout-resume\/[\w-]+$/.test(path)) return await file(response, 'widget.html');
+      if (method === 'GET' && /^\/checkout-resume\/[\w-]+$/.test(path)) {
+        return await file(response, 'widget.html', 'text/html', { noIndex: true });
+      }
       const staffCheckoutPage = path.match(/^\/staff-checkout\/([\w-]+)$/);
       if (method === 'GET' && staffCheckoutPage) {
         booking.staffCheckout(staffCheckoutPage[1]);
-        return await file(response, 'staff-checkout.html');
+        return await file(response, 'staff-checkout.html', 'text/html', { noIndex: true });
       }
       if (method === 'GET' && path === '/') return await file(response, 'widget.html');
-      if (method === 'GET' && /^\/payment-simulator\/[\w-]+$/.test(path)) return await file(response, 'payment.html');
+      const paymentSimulatorPage = path.match(/^\/payment-simulator\/([\w-]+)$/);
+      if (method === 'GET' && paymentSimulatorPage) {
+        booking.checkSimulatorPayment(paymentSimulatorPage[1]);
+        return await file(response, 'payment.html');
+      }
       if (method === 'GET' && assets.has(path)) return await file(response, ...assets.get(path));
       json(response, 404, { error: 'Nie znaleziono strony.' });
     } catch (error) {
       if (error instanceof OperationError) {
-        return json(response, error.status, { error: error.message, ...(error.language === 'en' && { language: 'en' }) });
+        const headers = error.retryAfterSeconds ? { 'Retry-After': String(error.retryAfterSeconds) } : undefined;
+        return json(response, error.status, { error: error.message, ...(error.language === 'en' && { language: 'en' }) }, headers);
       }
       console.error(error);
       json(response, 500, { error: 'Wystąpił błąd. Spróbuj ponownie.' });
@@ -384,19 +589,28 @@ export function createApp({
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const port = Number(process.env.PORT ?? 3000);
-  const staffPassword = process.env.DEMO_STAFF_PASSWORD ?? randomBytes(12).toString('hex');
+  const allowInsecureLocal = process.env.ALLOW_INSECURE_LOCAL_ORIGIN === '1';
   const emailDelivery = process.env.RESEND_API_KEY ? createResendDelivery({
     apiKey: process.env.RESEND_API_KEY, account: process.env.RESEND_ACCOUNT, recipient: process.env.EMAIL_PILOT_RECIPIENT, sender: process.env.RESEND_SENDER,
     loseFirstResponse: process.env.EMAIL_SIMULATE_LOST_RESPONSE === '1',
   }) : undefined;
-  const publicOrigin = emailDelivery ? validateEmailOrigin(process.env.PUBLIC_ORIGIN, emailDelivery.sender.toLowerCase() === 'onboarding@resend.dev') : process.env.PUBLIC_ORIGIN;
   const stripe = stripeSettings(process.env, port);
+  const publicOrigin = validateServerPublicOrigin(process.env.PUBLIC_ORIGIN, { allowInsecureLocal });
+  if (emailDelivery) {
+    validateEmailOrigin(publicOrigin, emailDelivery.sender.toLowerCase() === 'onboarding@resend.dev' && allowInsecureLocal);
+  }
   const databasePath = process.env.BOOKING_DATABASE ?? (stripe ? 'stripe-sandbox.sqlite' : 'booking.sqlite');
-  const server = createApp({ databasePath, stripe, staffPassword, emailDelivery, publicOrigin, operatorToken: process.env.EMAIL_OPERATOR_TOKEN });
+  const server = createApp({
+    databasePath,
+    stripe,
+    emailDelivery,
+    publicOrigin,
+    operatorToken: process.env.EMAIL_OPERATOR_TOKEN,
+    requireHttpsOrigin: !allowInsecureLocal,
+  });
   server.listen(port, '127.0.0.1', () => {
     const origin = 'http://127.0.0.1:' + server.address().port;
     console.log('Widżet pokazowy: ' + origin);
     console.log('Panel obsługi: ' + origin + '/staff');
-    if (!process.env.DEMO_STAFF_PASSWORD) console.log('Użytkownik: obsluga. Hasło pokazowe: ' + staffPassword);
   });
 }

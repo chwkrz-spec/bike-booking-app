@@ -13,6 +13,7 @@ test('Dashboard jest dostępny wyłącznie dla właściciela i tylko dla punktó
   const foreign = authentication('another-owner', 'another-owner-password');
   const staff = authentication('operator', 'operator-demo-password');
   const app = await startTestApp(t, {
+    allowPartnerSimulator: true,
     demoOwners: [{ username: 'another-owner', password: 'another-owner-password', partnerId: 'another-partner' }],
   });
   assert.equal((await post(app, '/api/staff/members', {
@@ -59,6 +60,7 @@ const at = (day, time) => '2027-01-' + day + 'T' + time + ':00.000Z';
 test('Statusy obu kanałów i harmonogram odzwierciedlają daty operacji, punkt i No-Show', async (t) => {
   const foreign = authentication('another-owner', 'another-owner-password');
   const app = await startTestApp(t, {
+    allowPartnerSimulator: true,
     demoOwners: [{ username: 'another-owner', password: 'another-owner-password', partnerId: 'another-partner' }],
   });
   const additional = await post(app, '/api/staff/shops', { name: 'Drugi punkt' }, owner);
@@ -113,6 +115,7 @@ test('Przedpłaty i pełne oraz częściowe zwroty mają własne daty w czasie p
   const foreign = authentication('another-owner', 'another-owner-password');
   const app = await startTestApp(t, {
     date: at(15, '23:03'),
+    allowPartnerSimulator: true,
     demoOwners: [{ username: 'another-owner', password: 'another-owner-password', partnerId: 'another-partner' }],
   });
   const other = await post(app, '/api/staff/shops', { name: 'Drugi punkt' }, owner);

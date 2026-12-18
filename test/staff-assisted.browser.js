@@ -58,7 +58,7 @@ test('Obsługa poprawia wysłany link w panelu, a klient może zapłacić przez 
   const originalUrl = await link.getAttribute('href');
 
   await staff.reload();
-  await form.getByLabel('Link do poprawienia').selectOption(originalUrl.split('/').at(-1));
+  await form.getByLabel('Link do poprawienia').selectOption({ index: 1 });
   await form.getByText('40,00 PLN').waitFor();
   assert.equal(await form.getByLabel('Adres e-mail klienta').inputValue(), 'korekta@example.test');
   await form.getByLabel('Termin zwrotu').selectOption('2027-01-15T16:30:00.000Z');

@@ -9,6 +9,7 @@ export async function startTestApp(t, { date = '2027-01-15T13:03:00.000Z', ...op
     now: () => now,
     databasePath: ':memory:',
     staffPassword: 'showcase-credentials',
+    allowBasicAuth: true,
     ...options,
   });
   server.listen(0, '127.0.0.1');

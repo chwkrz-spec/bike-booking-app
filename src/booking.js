@@ -1,6 +1,7 @@
 import { openEmailOutbox } from './email-delivery.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
+import { openAuditLog, safeAuditIdentifier } from './audit-log.js';
 import { bookingCalendar } from './booking-calendar.js';
 import { sameItems, selectionItems, stockForPeriod } from './cart.js';
 import { pricingForPickup } from './pricing.js';
@@ -53,7 +54,7 @@ function bikeCount(row) {
   return savedItems(row).filter(({ kind }) => kind === 'bike').reduce((count, item) => count + item.quantity, 0);
 }
 
-function checkoutSummary(row, now, payment) {
+function checkoutSummary(row, now, payment, { includePaymentUrl = true } = {}) {
   return {
     id: row.id,
     status: row.deadline <= now && ['held', 'payment'].includes(row.status) ? 'expired' : row.status,
@@ -66,15 +67,26 @@ function checkoutSummary(row, now, payment) {
     serverTime: new Date(now).toISOString(),
     total: row.total,
     currency: 'PLN',
-    ...(payment && row.status !== 'replaced' && { paymentUrl: paymentUrl(payment) }),
+    ...(payment && (payment.provider === 'stripe' || includePaymentUrl) && row.status !== 'replaced' && { paymentUrl: paymentUrl(payment) }),
   };
 }
 
-export function openBooking({ databasePath, now, staffPassword, demoOwners, emailDelivery, publicOrigin, stripe }) {
+export function openBooking({
+  databasePath,
+  now,
+  staffPassword,
+  demoOwners,
+  emailDelivery,
+  publicOrigin,
+  allowPartnerSimulator = false,
+  verifyPayment: verifyExternalPayment,
+  stripe,
+}) {
   const db = new DatabaseSync(databasePath);
   db.exec(`
     PRAGMA busy_timeout = 5000;
     PRAGMA foreign_keys = ON;
+    PRAGMA secure_delete = ON;
     CREATE TABLE IF NOT EXISTS checkouts (
       id TEXT PRIMARY KEY,
       request_id TEXT UNIQUE,
@@ -153,29 +165,78 @@ export function openBooking({ databasePath, now, staffPassword, demoOwners, emai
     if (key.startsWith('checkout-resume/')) return !isPaymentSettled(key.slice('checkout-resume/'.length));
     if (key.startsWith('staff-payment-link/')) return checkout(key.slice('staff-payment-link/'.length)).status === 'held';
     return true;
-  }, firstAttempt: (key, time) => key.startsWith('checkout-resume/')
+  }, deliverable: (key, delivery) => !(delivery?.provider === 'resend' && isDemoEmailKey(key)),
+  firstAttempt: (key, time) => key.startsWith('checkout-resume/')
     ? resumes.armExpiry(key.slice('checkout-resume/'.length), time) : null });
-  const management = openShopManagement(db, { staffPassword, demoOwners, transaction });
+  const auditLog = openAuditLog(db, { now });
+  const management = openShopManagement(db, { staffPassword, demoOwners, transaction, now, auditLog });
   const refunds = openRefunds(db);
   const amendments = openBookingAmendments(db, refunds);
   const payments = openPayments(db, refunds, stripe, now, transaction, reconcilePayment, (refund, time) => {
     cancellations.coverFailedRefund(refund, time);
   });
-  const policies = openCancellationPolicies(db, management);
+  const policies = openCancellationPolicies(db, management, auditLog);
   const assisted = openStaffAssisted(db, management);
+  const shopPartner = db.prepare('SELECT partner_id FROM shops WHERE id = ?');
+  const checkoutPartner = db.prepare('SELECT s.partner_id FROM checkouts c JOIN shops s ON s.id = c.shop_id WHERE c.id = ?');
+  const paymentPartner = db.prepare('SELECT s.partner_id FROM payments p JOIN checkouts c ON c.id = p.checkout_id JOIN shops s ON s.id = c.shop_id WHERE p.id = ?');
+  const refundPartner = db.prepare('SELECT s.partner_id FROM refund_requests r JOIN payments p ON p.id = r.payment_id JOIN checkouts c ON c.id = p.checkout_id JOIN shops s ON s.id = c.shop_id WHERE r.id = ?');
+  const bookingPartner = db.prepare('SELECT s.partner_id FROM bookings b JOIN checkouts c ON c.id = b.checkout_id JOIN shops s ON s.id = c.shop_id WHERE b.id = ?');
+  const isDemoShop = (shopId) => shopPartner.get(shopId)?.partner_id === 'demo';
+  const usesSimulatorForShop = (shopId) => allowPartnerSimulator || isDemoShop(shopId);
+  const shouldEnqueueForShop = (shopId) => !(emailDelivery?.provider === 'resend' && isDemoShop(shopId));
+  function emailKeyPartnerId(key) {
+    if (key.startsWith('booking-confirmation/')) {
+      return bookingPartner.get(key.slice('booking-confirmation/'.length))?.partner_id ?? null;
+    }
+    if (key.startsWith('checkout-resume/')) {
+      return checkoutPartner.get(key.slice('checkout-resume/'.length))?.partner_id ?? null;
+    }
+    if (key.startsWith('staff-payment-link/')) {
+      return checkoutPartner.get(key.slice('staff-payment-link/'.length))?.partner_id ?? null;
+    }
+    if (key.startsWith('full-refund/')) {
+      return paymentPartner.get(key.slice('full-refund/'.length))?.partner_id ?? null;
+    }
+    return null;
+  }
+  const isDemoEmailKey = (key) => emailKeyPartnerId(key) === 'demo';
+  function requireSimulatorPayment(id) {
+    const payment = payments.get(id, 'simulator');
+    if (!allowPartnerSimulator && paymentPartner.get(id)?.partner_id !== 'demo') {
+      throw new OperationError(403, 'Symulator płatności jest dostępny wyłącznie w trybie pokazowym.');
+    }
+    return payment;
+  }
+  function requireSimulatorRefund(id) {
+    const row = refundPartner.get(id);
+    if (!row) throw new OperationError(404, 'Nie znaleziono zwrotu.');
+    if (!allowPartnerSimulator && row.partner_id !== 'demo') {
+      throw new OperationError(403, 'Symulator płatności jest dostępny wyłącznie w trybie pokazowym.');
+    }
+  }
   const checkoutLanguage = db.prepare('SELECT language FROM checkout_languages WHERE checkout_id = ?');
   const storeLanguage = db.prepare('INSERT INTO checkout_languages VALUES (?, ?)');
   const languageOf = ({ id }) => checkoutLanguage.get(id)?.language ?? assisted.get(id)?.language ?? 'pl';
   const resumes = openCheckoutResumes(db, languageOf);
   const timers = new Set();
 
+  function isPaymentVerified(payment, shopId) {
+    if (!payment) return false;
+    if (isDemoShop(shopId)) return payments.verify(payment.id);
+    return payments.verify(payment.id) || Boolean(verifyExternalPayment?.(payment.id));
+  }
+
   function isPaymentSettled(checkoutId) {
+    const current = selectCheckout.get(checkoutId);
     const payment = checkoutPayment.get(checkoutId);
-    return Boolean(payment && payments.verify(payment.id));
+    return Boolean(current && isPaymentVerified(payment, current.shop_id));
   }
 
   function flushResumes(time = now()) {
-    resumes.flush(time, isPaymentSettled, (message) => emailOutbox.enqueueMessage(message));
+    resumes.flush(time, isPaymentSettled, (message) => {
+      if (shouldEnqueueForShop(message.shopId)) emailOutbox.enqueueMessage(message);
+    }, isDemoShop);
   }
 
   function scheduleResumeFlush(delayMs = holdDuration) {
@@ -196,16 +257,21 @@ export function openBooking({ databasePath, now, staffPassword, demoOwners, emai
 
   function describeCheckout(row, time, payment) {
     const link = assisted.get(row.id);
+    const demo = isDemoShop(row.shop_id);
+    const includePaymentUrl = usesSimulatorForShop(row.shop_id);
     const language = languageOf(row);
-    const resumeMessage = !link ? resumes.messageFor(row.id) : null;
+    const resumeMessage = !link && demo ? resumes.messageFor(row.id) : null;
     const resumeRequested = !link && resumes.hasRequest(row.id);
+    const resumeDispatched = !link && resumes.hasDispatched(row.id);
     const summary = {
-      ...checkoutSummary(row, time, payment),
+      ...checkoutSummary(row, time, payment, { includePaymentUrl }),
       items: savedItems(row).map((item) => renterItem(item, language)),
       language,
+      paymentSimulator: Boolean(stripe?.active || includePaymentUrl),
       ...(row.status === 'refund_started' && payment && { refund: payments.refund(payment.id) }),
       ...(link && { channel: 'staff' }),
       ...(resumeRequested && { resumeRequested: true }),
+      ...(resumeDispatched && { resumeDispatched: true }),
       ...(resumeMessage && { resumeMessage }),
     };
     if (summary.status !== 'held') return summary;
@@ -310,7 +376,7 @@ export function openBooking({ databasePath, now, staffPassword, demoOwners, emai
   const insertCart = db.prepare('INSERT INTO checkout_carts (checkout_id, items) VALUES (?, ?)');
   const recordHeights = db.prepare('UPDATE checkout_carts SET rider_heights = ? WHERE checkout_id = ?');
   const cancellations = openBookingCancellations(db, {
-    policies, refunds, payments, management, now, languageOf,
+    policies, refunds, payments, management, now, languageOf, auditLog,
     itemsForBooking: (row) => savedItems(amendedBooking({ ...selectCheckout.get(row.id), ...row })),
     allocationForBooking: (row) => {
       const substitution = selectSubstitution.get(row.booking_id);
@@ -396,7 +462,7 @@ export function openBooking({ databasePath, now, staffPassword, demoOwners, emai
     const { language } = summary;
     const draft = JSON.parse(session.draft);
     const view = { checkout: summary, draft, shop: renterShop(shop, language) };
-    if (['payment', 'expired'].includes(summary.status) && payment && payments.processing(payment)) {
+    if (['payment', 'expired'].includes(summary.status) && payment && (payments.processing(payment) || isPaymentVerified(payment, row.shop_id))) {
       return { ...view, checkout: { ...summary, status: 'processing' } };
     }
     if (summary.status !== 'expired') return view;
@@ -623,7 +689,11 @@ export function openBooking({ databasePath, now, staffPassword, demoOwners, emai
     ));
     return {
       shop: { ...renterShop(selectedShop, language), terms, termsVersion },
-      ...(channel === 'widget' && { shops: management.publicShops(partnerId, language), policy }),
+      ...(channel === 'widget' && {
+        shops: management.publicShops(partnerId, language),
+        policy,
+        paymentSimulator: usesSimulatorForShop(selectedShop.id),
+      }),
       category: { id: category.id, name: equipment.find(({ id }) => id === category.id).name },
       equipment,
       languages: shopLanguages(selectedShop),
@@ -657,7 +727,9 @@ export function openBooking({ databasePath, now, staffPassword, demoOwners, emai
     if (current.status === 'refund_started') return { status: current.status, refundId: payments.refund(id).id };
 
     const expired = current.deadline <= time;
-    if (!payments.verify(id)) return { status: checkoutSummary(current, time).status };
+    if (!isPaymentVerified(payment, current.shop_id)) {
+      return { status: checkoutSummary(current, time, undefined, { includePaymentUrl: false }).status };
+    }
     resumes.cancelRequest(current.id);
     const startedRefund = payments.refund(id);
     const originalSlot = { pickupAt: current.pickup_at, returnAt: current.return_at };
@@ -668,14 +740,18 @@ export function openBooking({ databasePath, now, staffPassword, demoOwners, emai
       return available(savedItems(current), quantitiesFor(originalSlot));
     };
     if (startedRefund || current.status === 'replaced' || (expired && originalSlot.pickupAt <= time) || !canConfirm()) {
-      const refund = startedRefund ?? payments.startFullRefund(id, time);
+      const refund = startedRefund ?? (payments.verify(id)
+        ? payments.startFullRefund(id, time)
+        : refunds.start(payment, { key: 'unfulfilled-checkout', amount: payment.total, reason: 'unfulfilled-checkout', time }));
       refundCheckout.run(current.id);
       const english = languageOf(current) === 'en';
       const subject = english ? 'Booking payment refund' : 'Zwrot płatności za rezerwację';
       const content = english ? 'We cannot fulfil your booking. We have initiated a full refund.'
         : 'Nie możemy zrealizować Twojej rezerwacji. Zleciliśmy pełny zwrot płatności.';
       insertFailureMessage.run(id, current.email, subject, content);
-      emailOutbox.enqueueMessage({ key: `full-refund/${id}`, recipient: current.email, subject, content, usefulUntil: Number.MAX_SAFE_INTEGER });
+      if (shouldEnqueueForShop(current.shop_id)) {
+        emailOutbox.enqueueMessage({ key: `full-refund/${id}`, recipient: current.email, subject, content, usefulUntil: Number.MAX_SAFE_INTEGER });
+      }
       return { status: 'refund_started', refundId: refund.id };
     }
 
@@ -683,13 +759,21 @@ export function openBooking({ databasePath, now, staffPassword, demoOwners, emai
     insertBooking.run(bookingId, current.id, id, time);
     verifyPayment.run(id);
     confirmCheckout.run(current.id);
-    const bookingUrl = cancellations.privateUrl(bookingId);
+    const demo = isDemoShop(current.shop_id);
+    const bookingUrl = cancellations.createPrivateUrl(bookingId);
     const english = languageOf(current) === 'en';
-    const content = english ? 'We confirmed booking ' + bookingId + '.\nBooking details and cancellation: '
+    const prefix = english ? 'We confirmed booking ' + bookingId + '.\nBooking details and cancellation: '
       : 'Potwierdziliśmy rezerwację ' + bookingId + '.\nSzczegóły i anulowanie rezerwacji: ';
+    const emailContent = prefix + bookingUrl;
+    const storedContent = demo ? emailContent : (
+      english ? 'We confirmed booking ' + bookingId + '. We sent the booking details and private link to your email address.'
+        : 'Potwierdziliśmy rezerwację ' + bookingId + '. Szczegóły i prywatny link wysłaliśmy na Twój adres e-mail.'
+    );
     const subject = english ? 'Booking confirmation' : 'Potwierdzenie rezerwacji';
-    insertMessage.run(bookingId, current.email, subject, content + bookingUrl);
-    emailOutbox.enqueue({ bookingId, recipient: current.email, subject, content: content + bookingUrl, usefulUntil: current.return_at });
+    insertMessage.run(bookingId, current.email, subject, storedContent);
+    if (shouldEnqueueForShop(current.shop_id)) {
+      emailOutbox.enqueue({ bookingId, recipient: current.email, subject, content: emailContent, usefulUntil: current.return_at });
+    }
     return { status: 'confirmed', bookingId };
   }
 
@@ -706,6 +790,43 @@ export function openBooking({ databasePath, now, staffPassword, demoOwners, emai
       };
     }),
   });
+
+  function startPaymentForCheckout(id, input) {
+    const time = now();
+    flushResumes(time);
+    const current = checkout(id);
+    const payment = checkoutPayment.get(id);
+    const withPaymentId = (summary, paymentId) => (
+      !stripe?.active && !usesSimulatorForShop(current.shop_id) && paymentId && current.status !== 'replaced'
+        ? { ...summary, paymentId }
+        : summary
+    );
+    if (['confirmed', 'cancelled', 'no_show', 'refund_started', 'replaced'].includes(current.status)) {
+      return describeCheckout(current, time, payment);
+    }
+    if (current.deadline <= time) throw new OperationError(409, 'Blokada wygasła. Wybierz termin ponownie.');
+    if (payment) return withPaymentId(describeCheckout(current, time, payment), payment.id);
+
+    const link = assisted.get(current.id);
+    const details = link ? { ...input, email: link.recipient } : input;
+    const count = bikeCount(current);
+    const { email, phone, riderHeights } = renterDetails(details, count, !link);
+    const terms = policies.accept(current, input.termsVersion, link ? 'staff' : 'widget', languageOf(current));
+    const paymentId = randomUUID();
+    payments.create(paymentId, id);
+    startPayment.run(link ? current.deadline : time + holdDuration, email, phone, riderHeights[0], terms, time, id);
+    recordHeights.run(JSON.stringify(riderHeights), id);
+    if (!link) {
+      if (input.requestResumeLink === true) {
+        resumes.schedule(id, { ...details, email, phone, riderHeights }, count);
+        scheduleResumeFlush();
+      } else {
+        resumes.cancelRequest(id);
+        resumes.save(id, { ...details, email, phone, riderHeights }, count);
+      }
+    }
+    return withPaymentId(describeCheckout(checkout(id), time, checkoutPayment.get(id)), paymentId);
+  }
 
   return {
     ownerDashboard: (actor, filters) => transaction(() => ownerDashboard(actor, filters), { readOnly: true }),
@@ -757,7 +878,25 @@ export function openBooking({ databasePath, now, staffPassword, demoOwners, emai
           type: 'pickup-removal', removedItems: draft.removedItems, charges: draft.charges,
           ...(draft.releasedItems && { releasedItems: draft.releasedItems }),
         };
-        return amendments.approve(row, actor, time, revision, request, state, result, payments.get(row.payment_id), draft.amount);
+        const approved = amendments.approve(row, actor, time, revision, request, state, result, payments.get(row.payment_id), draft.amount);
+        auditLog.record({
+          actorRole: actor.role,
+          actorPartnerId: actor.partnerId,
+          actorUsername: actor.username,
+          ip: actor.ip ?? null,
+          action: 'booking.pickup_amendment_approved',
+          targetType: 'booking',
+          targetId: id,
+          partnerId: actor.partnerId,
+          shopId,
+          details: {
+            amendmentId: approved.id,
+            revision: approved.revision,
+            refundAmount: draft.amount,
+            removedItems: draft.removedItems.map(({ itemId, quantity }) => ({ itemId, quantity })),
+          },
+        });
+        return approved;
       });
     },
     previewBookingChange(actor, shopId, id, input) {
@@ -791,18 +930,32 @@ export function openBooking({ databasePath, now, staffPassword, demoOwners, emai
         const state = { items, pickupAt, returnAt, riderHeights: heights };
         clearSubstitution.run(id);
         clearAllocationSources.run(id);
-        return amendments.approve(row, actor, time, revision, request, state, { type: 'booking-change', pickupAt, returnAt, items });
+        const approved = amendments.approve(row, actor, time, revision, request, state, { type: 'booking-change', pickupAt, returnAt, items });
+        auditLog.record({
+          actorRole: actor.role,
+          actorPartnerId: actor.partnerId,
+          actorUsername: actor.username,
+          ip: actor.ip ?? null,
+          action: 'booking.change_approved',
+          targetType: 'booking',
+          targetId: id,
+          partnerId: actor.partnerId,
+          shopId,
+          details: { amendmentId: approved.id, revision: approved.revision, pickupAt, returnAt },
+        });
+        return approved;
       });
     },
     simulateRefundResolution(id, input) {
       return transaction(() => {
+        requireSimulatorRefund(id);
         const time = now();
         const refund = refunds.resolve(id, input.status, time);
         if (refund.status === 'failed') cancellations.coverFailedRefund(refund, time);
         return refund;
       });
     },
-    widgets: openWidgets(db),
+    widgets: openWidgets(db, { transaction, auditLog }),
     staffOffer(actor, shopId, pickupAt, replacingId) {
       management.accessible(actor, shopId);
       if (replacingId) requireReplaceable(staffPaymentLink(shopId, replacingId).row);
@@ -811,8 +964,9 @@ export function openBooking({ databasePath, now, staffPassword, demoOwners, emai
     staffPaymentLinks(actor, shopId) {
       management.accessible(actor, shopId);
       const time = now();
+      const includePaymentUrl = usesSimulatorForShop(shopId);
       return pendingStaffLinks.all(shopId, time).map((row) => ({
-        ...checkoutSummary(row, time), email: row.recipient, language: row.language,
+        ...checkoutSummary(row, time, undefined, { includePaymentUrl }), email: row.recipient, language: row.language,
       }));
     },
     sendStaffPaymentLink(actor, shopId, input, replacingId) {
@@ -826,6 +980,8 @@ export function openBooking({ databasePath, now, staffPassword, demoOwners, emai
         const operation = replacingId ? 'staff-replace:' + replacingId : 'staff';
         const key = requestId && operation + ':' + actor.username + ':' + requestId;
         const selection = { ...input, shopId };
+        const demo = isDemoShop(shopId);
+        const includePaymentUrl = usesSimulatorForShop(shopId);
         const retry = key && selectRetry.get(key);
         if (retry) {
           verifyRetriedSelection(retry, selection);
@@ -833,7 +989,7 @@ export function openBooking({ databasePath, now, staffPassword, demoOwners, emai
           if (link.recipient !== email || link.language !== language) {
             throw new OperationError(409, 'Ta próba dotyczy innego odbiorcy lub języka.');
           }
-          return assisted.delivery(describeCheckout(retry, time, checkoutPayment.get(retry.id)));
+          return assisted.delivery(describeCheckout(retry, time, checkoutPayment.get(retry.id)), demo);
         }
         if (original) requireReplaceable(original.row);
         assisted.validateLanguage(shopId, language);
@@ -841,37 +997,41 @@ export function openBooking({ databasePath, now, staffPassword, demoOwners, emai
           requestId: key, channel: 'staff', excludeCheckoutId: replacingId, language,
         });
         const { shop } = management.publicShop(shopId);
-        const summary = checkoutSummary(row, time);
-        assisted.enqueue(actor, summary, shop, email, language);
-        const { message } = assisted.delivery(summary);
-        emailOutbox.enqueueMessage({
-          key: `staff-payment-link/${row.id}`, recipient: message.to, subject: message.subject,
-          content: message.content, usefulUntil: row.deadline,
-        });
+        const summary = checkoutSummary(row, time, undefined, { includePaymentUrl });
+        const { emailContent } = assisted.enqueue(actor, summary, shop, email, language, demo);
+        const { message } = assisted.delivery(summary, demo);
+        if (shouldEnqueueForShop(shopId)) {
+          emailOutbox.enqueueMessage({
+            key: `staff-payment-link/${row.id}`, recipient: message.to, subject: message.subject,
+            content: emailContent, usefulUntil: row.deadline,
+          });
+        }
         if (original) replaceCheckout.run(replacingId);
-        return assisted.delivery(describeCheckout(row, time));
+        return assisted.delivery(describeCheckout(row, time), demo);
       });
     },
-    staffCheckout(id) {
-      if (!assisted.get(id)) throw new OperationError(404, 'Nie znaleziono linku do płatności.');
-      const row = checkout(id);
+    staffCheckout(token) {
+      const link = assisted.byToken(token);
+      if (!link) throw new OperationError(404, 'Nie znaleziono linku do płatności.');
+      const row = checkout(link.checkout_id);
       const { shop } = management.publicShop(row.shop_id);
-      return { ...describeCheckout(row, now(), checkoutPayment.get(id)), shop: renterShop(shop, languageOf(row)) };
+      return { ...describeCheckout(row, now(), checkoutPayment.get(row.id)), shop: renterShop(shop, languageOf(row)) };
     },
     offer,
-    hold(selection) {
+    hold(selection, { onBeforeNewHold, onNewHold } = {}) {
       const { shopId, requestId, replaceCheckoutId, language = 'pl' } = selection;
       validateRequestId(requestId);
       if (replaceCheckoutId !== undefined) validateRequestId(replaceCheckoutId);
       if (typeof shopId !== 'string') throw new OperationError(400, 'Wybierz punkt i termin z aktualnej oferty.');
-      return transaction(() => {
+      const result = transaction(() => {
         const time = now();
         const retry = requestId && selectRetry.get(requestId);
         if (retry) {
           verifyRetriedSelection(retry, selection);
           if (languageOf(retry) !== language) throw new OperationError(409, 'Ta próba dotyczy innego języka.');
-          return describeCheckout(retry, time, checkoutPayment.get(retry.id));
+          return { checkout: describeCheckout(retry, time, checkoutPayment.get(retry.id)), created: false };
         }
+        onBeforeNewHold?.();
         const targetPartner = management.publicShop(shopId).partnerId;
         validateLanguage(management.publicShop(shopId).shop, language);
         const previous = replaceCheckoutId ? selectCheckout.get(replaceCheckoutId) : null;
@@ -892,8 +1052,10 @@ export function openBooking({ databasePath, now, staffPassword, demoOwners, emai
           replaceCheckout.run(previous.id);
           resumes.replaceIfCurrent(previous.id, created.id);
         }
-        return describeCheckout(created, time);
+        return { checkout: describeCheckout(created, time), created: true };
       });
+      if (result.created) onNewHold?.();
+      return result.checkout;
     },
     checkout(id) {
       return transaction(() => {
@@ -908,7 +1070,10 @@ export function openBooking({ databasePath, now, staffPassword, demoOwners, emai
     resumeMessage(id) {
       return transaction(() => {
         flushResumes(now());
-        checkout(id);
+        const current = checkout(id);
+        if (!isDemoShop(current.shop_id)) {
+          throw new OperationError(403, 'Podgląd wiadomości jest dostępny wyłącznie w trybie pokazowym.');
+        }
         const message = resumes.messageFor(id);
         if (!message) throw new OperationError(404, 'Brak wysłanego linku do dokończenia rezerwacji.');
         return message;
@@ -950,43 +1115,32 @@ export function openBooking({ databasePath, now, staffPassword, demoOwners, emai
     },
     startPayment(id, input) {
       return transaction(() => {
-        const time = now();
-        flushResumes(time);
         const current = checkout(id);
-        const payment = checkoutPayment.get(id);
-        if (['confirmed', 'cancelled', 'no_show', 'refund_started', 'replaced'].includes(current.status)) return describeCheckout(current, time, payment);
-        if (current.deadline <= time) throw new OperationError(409, 'Blokada wygasła. Wybierz termin ponownie.');
-        if (payment) return describeCheckout(current, time, payment);
-
-        const link = assisted.get(current.id);
-        const details = link ? { ...input, email: link.recipient } : input;
-        const count = bikeCount(current);
-        const { email, phone, riderHeights } = renterDetails(details, count, !link);
-        const terms = policies.accept(current, input.termsVersion, link ? 'staff' : 'widget', languageOf(current));
-        const paymentId = randomUUID();
-        payments.create(paymentId, id);
-        startPayment.run(link ? current.deadline : time + holdDuration, email, phone, riderHeights[0], terms, time, id);
-        recordHeights.run(JSON.stringify(riderHeights), id);
-        if (!link) {
-          if (input.requestResumeLink === true) {
-            resumes.schedule(id, { ...details, email, phone, riderHeights }, count);
-            scheduleResumeFlush();
-          } else {
-            resumes.cancelRequest(id);
-            resumes.save(id, { ...details, email, phone, riderHeights }, count);
-          }
+        if (assisted.get(id) && !isDemoShop(current.shop_id)) {
+          throw new OperationError(404, 'Nie znaleziono blokady.');
         }
-        return describeCheckout(checkout(id), time, checkoutPayment.get(id));
+        return startPaymentForCheckout(id, input);
       });
+    },
+    startStaffPayment(token, input) {
+      return transaction(() => {
+        const link = assisted.byToken(token);
+        if (!link) throw new OperationError(404, 'Nie znaleziono linku do płatności.');
+        return startPaymentForCheckout(link.checkout_id, input);
+      });
+    },
+    checkSimulatorPayment(id) {
+      requireSimulatorPayment(id);
     },
     stripe: payments.stripe,
     paymentSession(id, provider = 'simulator') {
       return transaction(() => {
-        const payment = payments.get(id, provider);
+        const payment = provider === 'simulator' ? requireSimulatorPayment(id) : payments.get(id, provider);
         const current = checkout(payment.checkout_id);
         const time = now();
         flushResumes(time);
         const refund = payments.refund(id, provider);
+        const checkoutUrl = assisted.get(current.id) ? assisted.demoCheckoutUrl(current.id) : undefined;
         return {
           status: describeCheckout(current, time).status,
           total: current.total,
@@ -994,16 +1148,20 @@ export function openBooking({ databasePath, now, staffPassword, demoOwners, emai
           currency: 'PLN',
           expiresAt: new Date(current.deadline).toISOString(),
           serverTime: new Date(time).toISOString(),
-          ...(assisted.get(current.id) && { checkoutUrl: assisted.checkoutUrl(current.id) }),
+          ...(checkoutUrl && { checkoutUrl }),
           ...(refund && { refund }),
         };
       });
     },
     simulatePayment(id, input) {
-      return transaction(() => payments.pay(id, now(), input));
+      return transaction(() => {
+        requireSimulatorPayment(id);
+        return payments.pay(id, now(), input);
+      });
     },
     completeSimulatedPayment(id) {
       return transaction(() => {
+        requireSimulatorPayment(id);
         const time = now();
         payments.pay(id, time, {});
         return reconcilePayment(id, time);
@@ -1011,7 +1169,7 @@ export function openBooking({ databasePath, now, staffPassword, demoOwners, emai
     },
     simulateRefund(id) {
       return transaction(() => {
-        payments.get(id, 'simulator');
+        requireSimulatorPayment(id);
         return payments.startFullRefund(id, now());
       });
     },
@@ -1026,14 +1184,48 @@ export function openBooking({ databasePath, now, staffPassword, demoOwners, emai
     },
     flushEmail: () => { transaction(() => flushResumes(now())); return emailOutbox.flush(); },
     reviewEmailAttempts: () => emailOutbox.review(),
-    acceptEmailAttempt: (id, evidence) => emailOutbox.accept(id, evidence),
+    acceptEmailAttempt: (id, evidence, { ip = null } = {}) => transaction(() => {
+      if (!emailOutbox.accept(id, evidence)) return false;
+      auditLog.record({
+        actorRole: 'operator',
+        ip,
+        action: 'operator.email_attempt_accepted',
+        targetType: 'email_attempt',
+        targetId: id,
+        partnerId: emailKeyPartnerId(id),
+        details: { evidence },
+      });
+      return true;
+    }),
+    queryAuditLog: (filters) => auditLog.query(filters),
+    auditLoginRateLimited({ partnerId, username, ip = null, ipLimited, accountLimited, retryAfterSeconds }) {
+      const safePartnerId = safeAuditIdentifier(partnerId);
+      const safeUsername = safeAuditIdentifier(username);
+      auditLog.record({
+        actorRole: 'anonymous',
+        ip,
+        action: 'auth.login.rate_limited',
+        targetType: 'account',
+        targetId: safeUsername,
+        partnerId: safePartnerId,
+        details: {
+          ...(safePartnerId && { partnerId: safePartnerId }),
+          ...(safeUsername && { username: safeUsername }),
+          ipLimited,
+          accountLimited,
+          retryAfterSeconds,
+        },
+      });
+    },
     confirmation(id) {
       const message = selectMessage.get(id);
       if (!message) throw new OperationError(404, 'Brak potwierdzenia rezerwacji.');
-      const bookingUrl = cancellations.privateUrl(message.bookingId);
-      const content = message.content.includes(bookingUrl) ? message.content
-        : message.content + '\nSzczegóły i anulowanie rezerwacji: ' + bookingUrl;
-      return { ...message, bookingUrl, content };
+      const current = checkout(id);
+      if (!isDemoShop(current.shop_id)) {
+        return { bookingId: message.bookingId, to: message.to, emailSent: true };
+      }
+      const bookingUrl = message.content.match(/\/booking\/[A-Za-z0-9_-]{43}/)?.[0];
+      return { ...message, bookingUrl };
     },
     paymentFailure(id) {
       const message = selectFailureMessage.get(id);
@@ -1164,7 +1356,7 @@ export function openBooking({ databasePath, now, staffPassword, demoOwners, emai
     async close() {
       for (const timer of timers) clearTimeout(timer);
       timers.clear();
-      try { await emailOutbox.wait(); } finally { db.close(); }
+      try { await emailOutbox.wait(); } finally { if (db.isOpen) db.close(); }
     },
   };
 }

@@ -1,16 +1,16 @@
-import { randomUUID } from 'node:crypto';
 import { amendedBooking } from './booking-amendments.js';
 import { cancellationRefund } from './cancellation-policy.js';
 import { OperationError } from './operation-error.js';
 import { renterItem, renterShop } from './renter-language.js';
+import { generateToken, hashToken, tokenPattern } from './tokens.js';
 
 export function openBookingCancellations(db, {
-  policies, refunds, payments, management, now, languageOf, itemsForBooking, allocationForBooking, canCancelBooking,
+  policies, refunds, payments, management, now, languageOf, itemsForBooking, allocationForBooking, canCancelBooking, auditLog,
 }) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS booking_links (
       booking_id TEXT PRIMARY KEY REFERENCES bookings(id),
-      token TEXT NOT NULL UNIQUE
+      token_hash TEXT NOT NULL UNIQUE
     ) STRICT;
     CREATE TABLE IF NOT EXISTS booking_cancellations (
       booking_id TEXT PRIMARY KEY REFERENCES bookings(id),
@@ -18,13 +18,25 @@ export function openBookingCancellations(db, {
       cancelled_at INTEGER NOT NULL
     ) STRICT;
   `);
-  const tokenByBooking = db.prepare('SELECT token FROM booking_links WHERE booking_id = ?');
-  const saveToken = db.prepare('INSERT INTO booking_links VALUES (?, ?) ON CONFLICT(booking_id) DO NOTHING');
+  const linkColumns = db.prepare('PRAGMA table_info(booking_links)').all().map((column) => column.name);
+  if (linkColumns.includes('token') && !linkColumns.includes('token_hash')) {
+    const legacy = db.prepare('SELECT booking_id, token FROM booking_links').all();
+    db.exec(`
+      DROP TABLE booking_links;
+      CREATE TABLE booking_links (
+        booking_id TEXT PRIMARY KEY REFERENCES bookings(id),
+        token_hash TEXT NOT NULL UNIQUE
+      ) STRICT;
+    `);
+    const insertMigrated = db.prepare('INSERT INTO booking_links (booking_id, token_hash) VALUES (?, ?)');
+    for (const row of legacy) insertMigrated.run(row.booking_id, hashToken(row.token));
+  }
+  const saveToken = db.prepare('INSERT INTO booking_links (booking_id, token_hash) VALUES (?, ?) ON CONFLICT(booking_id) DO NOTHING');
   const renterBooking = db.prepare(`
     SELECT b.id AS booking_id, b.payment_id, c.*, amended.state AS amendment_state FROM booking_links l
     JOIN bookings b ON b.id = l.booking_id JOIN checkouts c ON c.id = b.checkout_id
     LEFT JOIN booking_amendment_state amended ON amended.booking_id = b.id
-    WHERE l.token = ?
+    WHERE l.token_hash = ?
   `);
   const staffBooking = db.prepare(`
     SELECT b.id AS booking_id, b.payment_id, c.*, amended.state AS amendment_state FROM bookings b
@@ -93,7 +105,7 @@ export function openBookingCancellations(db, {
     return canCancelBooking(booking) && time >= booking.pickup_at + policies.agreed(booking).noShowGraceMinutes * 60_000;
   }
 
-  function cancel(booking, time, source, { approvedBy, expectedRefund } = {}) {
+  function cancel(booking, time, source, { approvedBy, expectedRefund, actor } = {}) {
     const language = source === 'renter' ? languageOf(booking) : 'pl';
     const previous = readCancellation.get(booking.booking_id);
     if (previous && (previous.source === 'no-show') === (source === 'no-show')) return view(booking, time, language);
@@ -116,6 +128,20 @@ export function openBookingCancellations(db, {
     recordCancellation.run(booking.booking_id, source, time);
     const status = source === 'no-show' ? 'no_show' : 'cancelled';
     release.run(status, booking.id);
+    if (actor) {
+      auditLog?.record({
+        actorRole: actor.role,
+        actorPartnerId: actor.partnerId,
+        actorUsername: actor.username,
+        ip: actor.ip ?? null,
+        action: source === 'no-show' ? 'booking.marked_no_show' : 'booking.cancelled_by_partner',
+        targetType: 'booking',
+        targetId: booking.booking_id,
+        partnerId: actor.partnerId,
+        shopId: booking.shop_id,
+        details: source === 'no-show' ? {} : { refundAmount: amount },
+      });
+    }
     return view({ ...booking, status }, time, language);
   }
 
@@ -131,29 +157,32 @@ export function openBookingCancellations(db, {
         approvedBy: refunds.getByKey(paymentId, 'whole-booking-cancellation')?.approvedBy,
       });
     },
-    privateUrl(bookingId) {
-      if (!tokenByBooking.get(bookingId)) saveToken.run(bookingId, randomUUID());
-      return '/booking/' + tokenByBooking.get(bookingId).token;
+    createPrivateUrl(bookingId) {
+      const token = generateToken();
+      saveToken.run(bookingId, hashToken(token));
+      return '/booking/' + token;
     },
     renterView(token) {
-      const booking = find(renterBooking, token);
+      if (!tokenPattern.test(token)) throw new OperationError(404, 'Nie znaleziono rezerwacji.');
+      const booking = find(renterBooking, hashToken(token));
       return view(booking, now(), languageOf(booking));
     },
     renterCancel(token, { expectedRefund }) {
-      return cancel(find(renterBooking, token), now(), 'renter', { expectedRefund });
+      if (!tokenPattern.test(token)) throw new OperationError(404, 'Nie znaleziono rezerwacji.');
+      return cancel(find(renterBooking, hashToken(token)), now(), 'renter', { expectedRefund });
     },
     partnerCancel(actor, id) {
       const booking = find(staffBooking, id);
       if (!management.accessible(actor, booking.shop_id).canRefund) {
         throw new OperationError(403, 'Ta operacja wymaga uprawnień do zwrotów.');
       }
-      return cancel(booking, now(), 'partner', { approvedBy: actor.username });
+      return cancel(booking, now(), 'partner', { approvedBy: actor.username, actor });
     },
     markNoShow(actor, shopId, id) {
       management.accessible(actor, shopId);
       const booking = find(staffBooking, id);
       if (booking.shop_id !== shopId) throw new OperationError(404, 'Nie znaleziono rezerwacji.');
-      return cancel(booking, now(), 'no-show');
+      return cancel(booking, now(), 'no-show', { actor });
     },
     staffSummary(actor, booking, time) {
       const { canRefund } = management.accessible(actor, booking.shop_id);

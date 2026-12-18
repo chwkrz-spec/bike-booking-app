@@ -50,6 +50,7 @@ let refreshing = false;
 let shownTermsVersion;
 let pendingQuote;
 let draftTimer;
+let activeCheckoutSimulator = false;
 
 function syncPhonePrefixDisplay() {
   phonePrefixDisplay.textContent = phonePrefixSelect.value || '+48';
@@ -644,6 +645,7 @@ function restoreDraft() {
 function clearCheckout() {
   activeId = undefined;
   activeHoldSnapshot = null;
+  activeCheckoutSimulator = false;
   widget.storage.removeItem(checkoutKey);
   widget.storage.removeItem(attemptKey);
   widget.storage.removeItem(draftKey);
@@ -672,6 +674,8 @@ async function syncFormSelectionFromCheckout(checkout) {
 
 async function showCheckout(checkout) {
   useLanguage(checkout.language);
+  activeCheckoutSimulator = Boolean(checkout.paymentSimulator ?? offer?.paymentSimulator);
+  get('payment-simulator-hint').hidden = !activeCheckoutSimulator;
   stopCountdown();
   clearInterval(pendingRefresh);
   const summary = checkout.items.map(({ name, quantity }) => name + ' × ' + quantity).join(', ');
@@ -689,8 +693,23 @@ async function showCheckout(checkout) {
     showStep(null);
     showError(new Error(checkout.reason));
   } else if (checkout.status === 'expired' || checkout.status === 'refund_started') {
-    if (checkout.status === 'expired' && checkout.resumeMessage && !resumeApi) {
-      get('resume-message-link').href = checkout.resumeMessage.resumeUrl;
+    if (checkout.status === 'expired' && !resumeApi && (checkout.resumeMessage || checkout.resumeDispatched)) {
+      const resumeLink = get('resume-message-link');
+      if (checkout.resumeMessage?.resumeUrl) {
+        resumeLink.href = checkout.resumeMessage.resumeUrl;
+        resumeLink.hidden = false;
+        get('resume-sent').textContent = t(
+          'Okno płatności wygasło. Link do dokończenia rezerwacji (ważny 24 h) zapisano w symulowanej wiadomości.',
+          'The payment window expired. Your 24-hour link to finish booking was saved in a simulated message.',
+        );
+      } else {
+        resumeLink.removeAttribute('href');
+        resumeLink.hidden = true;
+        get('resume-sent').textContent = t(
+          'Okno płatności wygasło. Link do dokończenia rezerwacji (ważny 24 h) został wysłany na Twój adres e-mail.',
+          'The payment window expired. A 24-hour link to finish booking has been sent to your email address.',
+        );
+      }
       showStep('resume-dispatched');
       return;
     }
@@ -713,15 +732,32 @@ async function showCheckout(checkout) {
       no_show: t('Sprzęt nieodebrany', 'Equipment not collected'),
     };
     get('confirmation-heading').textContent = labels[checkout.status];
-    get('manage-booking').href = message.bookingUrl;
+    const hasBookingUrl = Boolean(message.bookingUrl);
+    const manageBooking = get('manage-booking');
+    if (hasBookingUrl) manageBooking.href = message.bookingUrl;
+    else manageBooking.removeAttribute('href');
+    manageBooking.hidden = !hasBookingUrl;
+    get('confirmation-email-label').textContent = hasBookingUrl
+      ? t('Adres potwierdzenia w symulatorze ', 'Simulated confirmation sent to ')
+      : t('Wysłano prywatny link z potwierdzeniem na adres ', 'Private confirmation link sent to ');
     get('booking-number').textContent = t('Numer rezerwacji ', 'Booking reference ') + message.bookingId;
     get('confirmation-email').textContent = message.to;
     showStep('confirmation');
   } else if (['payment', 'processing'].includes(checkout.status)) {
     const processing = checkout.status === 'processing';
+    const hasPaymentUrl = Boolean(checkout.paymentUrl);
     const deadline = get('widget-payment-deadline');
-    get('reopen-payment').href = checkout.paymentUrl;
-    get('reopen-payment').hidden = processing;
+    const reopenPayment = get('reopen-payment');
+    if (hasPaymentUrl) reopenPayment.href = checkout.paymentUrl;
+    else reopenPayment.removeAttribute('href');
+    reopenPayment.hidden = processing || !hasPaymentUrl;
+    get('payment-pending-notice').hidden = processing || hasPaymentUrl;
+    if (!processing && !hasPaymentUrl) {
+      get('payment-pending-notice').textContent = t(
+        'Płatność oczekuje na potwierdzenie.',
+        'Payment is awaiting confirmation.',
+      );
+    }
     deadline.parentElement.hidden = processing;
     get('resume-scheduled-hint').hidden = processing || !checkout.resumeRequested;
     showStep('payment-pending');
@@ -1046,11 +1082,11 @@ get('details').addEventListener('submit', async (event) => {
   const button = event.submitter ?? get('proceed-to-payment');
   button.disabled = true;
   get('error').hidden = true;
-  const popup = window.open('', '_blank', 'popup,width=620,height=720');
+  const popup = activeCheckoutSimulator ? window.open('', '_blank', 'popup,width=620,height=720') : null;
   if (popup) popup.opener = null;
   try {
     const checkout = await request('/api/checkouts/' + activeId + '/payment', details());
-    if (popup && checkout.status === 'payment') popup.location.href = checkout.paymentUrl;
+    if (popup && checkout.status === 'payment' && checkout.paymentUrl) popup.location.href = checkout.paymentUrl;
     else popup?.close();
     await showCheckout(checkout);
   } catch (error) {

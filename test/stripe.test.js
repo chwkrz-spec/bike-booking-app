@@ -150,7 +150,7 @@ test('Brak konfiguracji Stripe i klucz trybu rzeczywistego zatrzymują start apl
     { STRIPE_SECRET_KEY: 'sk_live_fixture', STRIPE_CONNECTED_ACCOUNT: account, STRIPE_WEBHOOK_SECRET: secret },
   ]) {
     const result = spawnSync(process.execPath, ['src/server.js'], {
-      env: { PAYMENT_PROVIDER: 'stripe', BOOKING_DATABASE: ':memory:', ...stripeEnv },
+      env: { PAYMENT_PROVIDER: 'stripe', BOOKING_DATABASE: ':memory:', PUBLIC_ORIGIN: 'https://rent.example.com', ...stripeEnv },
       encoding: 'utf8',
       timeout: 5000,
     });

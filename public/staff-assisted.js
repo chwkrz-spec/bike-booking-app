@@ -186,13 +186,26 @@ export function setupAssistedBooking(saves) {
     });
     if (current !== requestId) return;
     get('staff-message-recipient').textContent = result.message.to + ' · ' + result.message.subject;
-    get('staff-message-content').textContent = result.message.content;
-    get('staff-message-link').href = result.checkoutUrl;
+    get('staff-message-content').textContent = result.message.content ?? '';
+    const link = get('staff-message-link');
+    const summary = message.querySelector('summary');
+    if (result.checkoutUrl) {
+      link.href = result.checkoutUrl;
+      link.hidden = false;
+      summary.textContent = 'Wysłana wiadomość w symulatorze';
+    } else {
+      link.removeAttribute('href');
+      link.hidden = true;
+      summary.textContent = 'Wysłano prywatny link na e-mail';
+    }
     message.hidden = false;
     if (await loadLinks()) await loadOffer();
     if (current !== requestId) return;
     requestId = undefined;
-    return replacingId ? 'Wysłano poprawiony link do płatności w symulatorze.' : 'Wysłano link do płatności w symulatorze.';
+    if (result.checkoutUrl) {
+      return replacingId ? 'Wysłano poprawiony link do płatności w symulatorze.' : 'Wysłano link do płatności w symulatorze.';
+    }
+    return replacingId ? 'Wysłano poprawiony link do płatności na e-mail.' : 'Wysłano link do płatności na e-mail.';
   });
 
   return async function refreshAssistedBooking(shopId) {
