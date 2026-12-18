@@ -96,3 +96,65 @@ test('Właściciel widzi dzisiejsze operacje i kontakt oraz wraca do ostatniego 
   await pickup.waitFor();
   assert.equal(await shop.inputValue(), 'warszawa-demo');
 });
+
+test('Właściciel wybiera pusty dzień w kalendarzu i wraca do dziś po zmianie na pusty punkt', async (t) => {
+  const app = await startTestApp(t, { date: '2027-01-30T13:03:00.000Z' });
+  const headers = { Authorization: staffAuthorization };
+  const post = (path, body = {}, authenticated = false) => app.request(path, {
+    method: 'POST', body, ...(authenticated && { headers }),
+  });
+  const emptyShop = await post('/api/staff/shops', { name: 'Pusty punkt' }, true);
+  assert.equal(emptyShop.status, 201);
+  const weeklyHours = Object.fromEntries(['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun']
+    .map((day) => [day, [['00:00', '24:00']]]));
+  assert.equal((await post('/api/staff/shops/warszawa-demo/settings', {
+    weeklyHours, bookingHorizonMinutes: 10_080,
+  }, true)).status, 200);
+
+  for (const date of ['2027-01-31', '2027-02-02']) {
+    const hold = await post('/api/checkouts', {
+      shopId: 'warszawa-demo', slotId: date + 'T14:00:00.000Z', returnAt: date + 'T15:00:00.000Z',
+      items: [{ itemId: 'rower-turystyczny', quantity: 1 }],
+    });
+    assert.equal(hold.status, 201);
+    const payment = await post('/api/checkouts/' + hold.body.id + '/payment', {
+      email: 'calendar@example.test', phone: '+48 500 123 456', riderHeight: 176, acceptedTerms: true,
+    });
+    assert.equal(payment.status, 200);
+    const paymentId = payment.body.paymentUrl.split('/').at(-1);
+    await post('/api/simulator/payments/' + paymentId + '/pay');
+    assert.equal((await post('/api/payment-notifications', { paymentId })).body.status, 'confirmed');
+  }
+
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const owner = await browser.newPage({
+    viewport: { width: 360, height: 800 }, timezoneId: 'America/Los_Angeles',
+    httpCredentials: { username: 'obsluga', password: 'showcase-credentials' },
+  });
+  owner.setDefaultTimeout(4000);
+  await owner.goto(app.origin + '/staff');
+  const shop = owner.getByLabel('Punkt', { exact: true });
+  await shop.selectOption('warszawa-demo');
+  await owner.getByRole('button', { name: 'Kalendarz' }).click();
+  const calendar = owner.getByRole('dialog', { name: 'Kalendarz' });
+  await calendar.getByRole('button', { name: 'Następny miesiąc' }).click();
+  assert.ok(await calendar.getByRole('button', { name: 'środa, 3 lutego 2027' }).isDisabled());
+  await calendar.getByRole('button', { name: 'poniedziałek, 1 lutego 2027' }).click();
+  await owner.locator('time[datetime="2027-02-01"]').waitFor();
+  await owner.getByText('Brak odbiorów i przyjęć.').waitFor();
+  await owner.getByRole('button', { name: 'Poprzedni dzień' }).click();
+  await owner.locator('time[datetime="2027-01-31"]').waitFor();
+  await owner.getByRole('button', { name: 'Następny dzień' }).click();
+  await owner.locator('time[datetime="2027-02-01"]').waitFor();
+  await owner.getByRole('button', { name: 'Dzisiaj', exact: true }).click();
+  await owner.locator('time[datetime="2027-01-30"]').waitFor();
+  await owner.getByRole('button', { name: 'Następny dzień' }).click();
+  await owner.locator('time[datetime="2027-01-31"]').waitFor();
+  await shop.selectOption(emptyShop.body.id);
+  await owner.locator('time[datetime="2027-01-30"]').waitFor();
+  assert.ok(await owner.getByRole('button', { name: 'Następny dzień' }).isDisabled());
+  await owner.getByRole('button', { name: 'Kalendarz' }).click();
+  assert.ok(await calendar.getByRole('button', { name: 'sobota, 30 stycznia 2027' }).isEnabled());
+  assert.ok(await owner.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+});

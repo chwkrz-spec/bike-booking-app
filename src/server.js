@@ -325,7 +325,7 @@ export function createApp({
           return json(response, 200, { partnerId: actor.partnerId, username: actor.username, role: actor.role });
         }
         if (path === '/api/staff/owner-day' && method === 'GET') {
-          return json(response, 200, booking.ownerDay(actor, url.searchParams.get('shopId')));
+          return json(response, 200, booking.ownerDay(actor, url.searchParams.get('shopId'), url.searchParams.get('date')));
         }
         if (path === '/api/staff/owner-dashboard' && method === 'GET') {
           return json(response, 200, booking.ownerDashboard(actor, Object.fromEntries(url.searchParams)));

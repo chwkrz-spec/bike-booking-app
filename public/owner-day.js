@@ -3,6 +3,12 @@ import { bindStaffAuth, formatTimeOnly, get, request, showError } from './common
 const dateFormat = new Intl.DateTimeFormat('pl-PL', {
   timeZone: 'Europe/Warsaw', weekday: 'long', year: 'numeric', month: 'long', day: 'numeric',
 });
+const monthFormat = new Intl.DateTimeFormat('pl-PL', {
+  timeZone: 'UTC', year: 'numeric', month: 'long',
+});
+const timestampFormat = new Intl.DateTimeFormat('pl-PL', {
+  timeZone: 'Europe/Warsaw', dateStyle: 'medium', timeStyle: 'short',
+});
 const labels = {
   pickup: {
     name: 'Odbiór', planned: 'Planowany odbiór', late: 'Spóźniony odbiór', completed: 'Odbiór potwierdzony',
@@ -15,6 +21,14 @@ const labels = {
 const closedLabels = { cancelled: 'Rezerwacja anulowana', no_show: 'Nieodebranie sprzętu' };
 const shop = get('day-shop');
 const details = get('day-details');
+const calendarDialog = get('day-calendar');
+const previousDay = get('day-previous');
+const nextDay = get('day-next');
+let selectedDate;
+let today;
+let minDate;
+let maxDate;
+let visibleMonth;
 let shopStorageKey;
 let requestNumber = 0;
 
@@ -28,10 +42,91 @@ function statusText({ type, status }) {
   return labels[type][status] ?? closedLabels[status];
 }
 
+function isoDate(date) {
+  return date.toISOString().slice(0, 10);
+}
+
+function shiftDay(date, offset) {
+  const next = new Date(date);
+  next.setUTCDate(next.getUTCDate() + offset);
+  return isoDate(next);
+}
+
+function shiftMonth(date, offset) {
+  const next = new Date(date);
+  next.setUTCMonth(next.getUTCMonth() + offset);
+  return isoDate(next);
+}
+
+function available(date) {
+  return date === today || (minDate !== null && date >= minDate && date <= maxDate);
+}
+
+function adjacentDay(offset) {
+  const next = shiftDay(selectedDate, offset);
+  if (available(next)) return next;
+  if (offset > 0) {
+    if (minDate !== null && selectedDate < minDate) return minDate;
+    return selectedDate < today ? today : null;
+  }
+  if (maxDate !== null && selectedDate > maxDate) return maxDate;
+  return selectedDate > today ? today : null;
+}
+
+function renderCalendar() {
+  const first = new Date(visibleMonth);
+  get('day-calendar-month').textContent = monthFormat.format(first);
+  const firstAvailableMonth = (minDate && minDate < today ? minDate : today).slice(0, 7);
+  const lastAvailableMonth = (maxDate && maxDate > today ? maxDate : today).slice(0, 7);
+  const month = visibleMonth.slice(0, 7);
+  get('day-calendar-previous').disabled = month === firstAvailableMonth;
+  get('day-calendar-next').disabled = month === lastAvailableMonth;
+
+  const start = (first.getUTCDay() + 6) % 7;
+  const days = get('day-calendar-days');
+  days.replaceChildren();
+  for (let date = visibleMonth; date.startsWith(month); date = shiftDay(date, 1)) {
+    const button = element('button', String(Number(date.slice(-2))));
+    button.type = 'button';
+    button.disabled = !available(date);
+    button.setAttribute('aria-label', dateFormat.format(new Date(date)));
+    button.setAttribute('aria-pressed', String(date === selectedDate));
+    if (date === today) button.setAttribute('aria-current', 'date');
+    if (date === visibleMonth) button.style.gridColumnStart = start + 1;
+    button.addEventListener('click', () => {
+      calendarDialog.close();
+      refreshDay(date);
+    });
+    days.append(button);
+  }
+}
+
+function timestampElement(timestamp) {
+  const time = element('time', timestampFormat.format(new Date(timestamp)));
+  time.dateTime = timestamp;
+  return time;
+}
+
 function showDetails(operation) {
-  const { type, scheduledAt, renter } = operation;
+  const { type, status, scheduledAt, actualAt, scheduleHistory, renter } = operation;
   get('day-details-title').textContent = labels[type].name + ' · ' + formatTimeOnly(scheduledAt);
   get('day-details-status').textContent = statusText(operation);
+  const timing = get('day-details-timing');
+  timing.replaceChildren(element('dt', 'Planowany termin'), element('dd', ''));
+  timing.lastElementChild.append(timestampElement(scheduledAt));
+  if (actualAt) {
+    const actualLabel = { cancelled: 'Anulowano', no_show: 'Oznaczono nieodebranie' }[status] ?? 'Wykonano';
+    const value = element('dd', '');
+    value.append(timestampElement(actualAt));
+    timing.append(element('dt', actualLabel), value);
+  }
+  const changes = get('day-details-changes');
+  changes.replaceChildren(...scheduleHistory.map(({ previousScheduledAt, scheduledAt: updatedAt }) => {
+    const entry = element('li', '');
+    entry.append(timestampElement(previousScheduledAt), ' → ', timestampElement(updatedAt));
+    return entry;
+  }));
+  get('day-details-history').hidden = scheduleHistory.length === 0;
   const contact = get('day-details-contact');
   contact.replaceChildren();
   if (renter.email) contact.append(element('dt', 'E-mail'), element('dd', renter.email));
@@ -71,6 +166,9 @@ function operationRow(operation) {
 function clearSession() {
   requestNumber++;
   if (details.open) details.close();
+  if (calendarDialog.open) calendarDialog.close();
+  selectedDate = undefined;
+  get('day-navigation').hidden = true;
   get('day-plan').hidden = true;
   get('session-identity').textContent = '';
   get('day-operations').replaceChildren();
@@ -82,20 +180,27 @@ function clearSession() {
   get('login-card').hidden = false;
 }
 
-async function refreshDay() {
+async function refreshDay(dateToLoad = selectedDate) {
   const current = ++requestNumber;
   const params = new URLSearchParams(shop.value ? { shopId: shop.value } : {});
+  if (dateToLoad) params.set('date', dateToLoad);
   const schedule = get('day-schedule');
   schedule.hidden = true;
   get('error').hidden = true;
   if (details.open) details.close();
   try {
-    const { date, shopId, counts, operations } = await request('/api/staff/owner-day?' + params);
+    const { date, today: currentDate, calendar, shopId, counts, operations } = await request('/api/staff/owner-day?' + params);
     if (current !== requestNumber) return;
+    selectedDate = date;
+    today = currentDate;
+    ({ minDate, maxDate } = calendar);
     const time = get('day-date');
     time.dateTime = date;
     time.textContent = dateFormat.format(new Date(date));
     get('day-no-shops').hidden = shopId !== null;
+    get('day-navigation').hidden = shopId === null;
+    previousDay.disabled = adjacentDay(-1) === null;
+    nextDay.disabled = adjacentDay(1) === null;
     if (shopId === null) return;
     try {
       localStorage.setItem(shopStorageKey, shopId);
@@ -142,7 +247,23 @@ async function initializeSession(session) {
 }
 
 bindStaffAuth({ onLogin: initializeSession, onLogout: clearSession });
-shop.addEventListener('change', refreshDay);
+shop.addEventListener('change', () => refreshDay());
+previousDay.addEventListener('click', () => refreshDay(adjacentDay(-1)));
+nextDay.addEventListener('click', () => refreshDay(adjacentDay(1)));
+get('day-today').addEventListener('click', () => refreshDay(today));
+get('day-calendar-open').addEventListener('click', () => {
+  visibleMonth = selectedDate.slice(0, 7) + '-01';
+  renderCalendar();
+  calendarDialog.showModal();
+});
+get('day-calendar-previous').addEventListener('click', () => {
+  visibleMonth = shiftMonth(visibleMonth, -1);
+  renderCalendar();
+});
+get('day-calendar-next').addEventListener('click', () => {
+  visibleMonth = shiftMonth(visibleMonth, 1);
+  renderCalendar();
+});
 
 try {
   await initializeSession(await request('/api/staff/session'));

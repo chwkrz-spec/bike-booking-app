@@ -808,6 +808,8 @@ export function openBooking({
       return {
         id: row.booking_id, status: row.status, pickupAt: row.pickup_at, returnAt: row.return_at,
         pickedUpAt: row.assigned_at, returnedAt: row.returned_at,
+        closedAt: () => cancellations.recordedAt(row.booking_id),
+        scheduleHistory: () => row.amendment_revision ? amendments.scheduleHistory(saved) : null,
         renter: { email: row.email || null, phone: row.phone || null },
         items: allocatedItems(row).map(({ kind, name, quantity }) => ({ kind, name, quantity })),
       };
@@ -852,7 +854,7 @@ export function openBooking({
   }
 
   return {
-    ownerDay: (actor, shopId) => transaction(() => ownerDay(actor, shopId), { readOnly: true }),
+    ownerDay: (actor, shopId, date) => transaction(() => ownerDay(actor, shopId, date), { readOnly: true }),
     refundCases: refunds.cases,
     ownerDashboard: (actor, filters) => transaction(() => ownerDashboard(actor, filters), { readOnly: true }),
     management,

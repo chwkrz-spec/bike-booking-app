@@ -153,3 +153,63 @@
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
+
+.day-navigation,
+.day-calendar-heading {
+  display: flex;
+  align-items: center;
+  gap: .5rem;
+}
+
+.day-navigation {
+  flex-wrap: wrap;
+  margin-bottom: 1.25rem;
+}
+
+#day-calendar {
+  border: 0;
+  border-radius: 1rem;
+  padding: 1rem;
+  width: min(24rem, calc(100vw - 2rem));
+}
+
+#day-calendar::backdrop {
+  background: #0b211b66;
+}
+
+.day-calendar-heading {
+  justify-content: space-between;
+  margin-bottom: .75rem;
+}
+
+.day-calendar-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: .25rem;
+  text-align: center;
+}
+
+.day-calendar-grid button {
+  padding: .5rem 0;
+}
+
+.day-calendar-grid button[aria-pressed="true"] {
+  outline: 2px solid #244c3c;
+  outline-offset: -2px;
+}
+
+.day-calendar-grid button[aria-current="date"] {
+  text-decoration: underline;
+}
+
+#day-calendar form {
+  margin-top: 1rem;
+}
+
+#day-details-timing dt {
+  font-weight: 600;
+}
+
+#day-details-timing dd {
+  margin-inline-start: 0;
+}
