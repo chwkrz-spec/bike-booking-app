@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { chromium } from 'playwright';
 import { staffAuthorization, startTestApp } from './support.js';
+import { operatorActor, operatorHeaders, registry } from './support-operator-refund-cases.js';
+import { date, stripeFixture } from './support-stripe.js';
 
 test('Zakładka Płatności zachowuje punkt i pokazuje okres niezależny od daty oglądanej w Planie dnia', async (t) => {
   const app = await startTestApp(t, { date: '2027-01-15T23:15:00.000Z' });
@@ -54,4 +56,71 @@ test('Zakładka Płatności zachowuje punkt i pokazuje okres niezależny od daty
   await owner.getByRole('heading', { name: 'Plan dnia' }).waitFor();
   await owner.getByRole('option', { name: 'Drugi punkt' }).waitFor({ state: 'attached' });
   assert.equal(await shop.inputValue(), other.body.id);
+});
+
+test('Plan dnia i Płatności otwierają starszą sprawę bez rezerwacji i usuwają ją po zamknięciu', async (t) => {
+  const { app, selection, advance, notify, id: paymentId, network } =
+    await stripeFixture(t, false, undefined, { operatorActor });
+  const headers = { Authorization: staffAuthorization };
+  const post = (path, body = {}, headers) => app.request(path, { method: 'POST', body, headers });
+  const other = await post('/api/staff/shops', { name: 'Drugi punkt' }, headers);
+  assert.equal(other.status, 201);
+  advance((Date.parse(selection.slotId) - Date.parse(date)) / 60000);
+  assert.equal((await notify()).status, 200);
+  network.rejectRefund = true;
+  await app.server.flushPayments();
+  const cases = await app.request(registry, { headers: operatorHeaders });
+  assert.equal(cases.status, 200);
+  assert.equal(cases.body.length, 1);
+  const [{ id, bookingId }] = cases.body;
+  assert.equal(bookingId, undefined);
+  advance(8 * 24 * 60);
+
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const owner = await browser.newPage({ locale: 'pl-PL', extraHTTPHeaders: headers });
+  owner.setDefaultTimeout(4000);
+  const review = owner.getByRole('link', { name: 'Sprawdź zwrot' });
+  const detail = owner.getByRole('region', { name: 'Sprawa zwrotu środków' });
+  const period = owner.getByText('17.01.2027 – 23.01.2027', { exact: true });
+
+  await owner.goto(app.origin + '/staff/owner-day?shop=' + other.body.id);
+  await owner.getByText('Brak pilnych spraw.').waitFor();
+  assert.equal(await review.count(), 0);
+  await owner.goto(app.origin + '/staff/owner-day?shop=warszawa-demo');
+  await owner.getByRole('region', { name: 'Wymaga uwagi' }).getByRole('link', { name: 'Sprawdź zwrot' }).click();
+  await owner.waitForURL(app.origin + '/staff?refundCase=' + id);
+  await detail.getByText(paymentId, { exact: true }).waitFor();
+  await detail.getByText('Otwarta', { exact: true }).waitFor();
+  await detail.getByText('Nieudany', { exact: true }).first().waitFor();
+  assert.equal(await detail.getByRole('link', { name: 'Przejdź do rezerwacji' }).count(), 0);
+
+  const casePath = '/api/operator/refund-cases/' + id;
+  assert.equal((await post(casePath + '/start', {}, operatorHeaders)).body.status, 'in_progress');
+  await owner.goto(app.origin + '/staff/owner-payments?shopId=warszawa-demo');
+  await period.waitFor();
+  await owner.getByRole('group', { name: 'Pobrane przedpłaty' }).getByText('0,00 zł', { exact: true }).waitFor();
+  const shop = owner.getByLabel('Punkt', { exact: true });
+  await shop.selectOption(other.body.id);
+  await owner.waitForURL(url => url.searchParams.get('shopId') === other.body.id);
+  assert.equal(await review.count(), 0);
+  await shop.selectOption('warszawa-demo');
+  await review.click();
+  await owner.waitForURL(app.origin + '/staff?refundCase=' + id);
+  await detail.getByText(paymentId, { exact: true }).waitFor();
+  await detail.getByText('W obsłudze', { exact: true }).waitFor();
+  assert.equal(await detail.getByRole('link', { name: 'Przejdź do rezerwacji' }).count(), 0);
+
+  const closed = await post(casePath + '/close', {
+    verification: 'paid-in-full', evidence: 'Potwierdzenie przelewu na pełną kwotę.',
+    reason: 'Wypożyczalnia zwróciła środki przelewem.',
+  }, operatorHeaders);
+  assert.equal(closed.body.status, 'closed');
+
+  await owner.goto(app.origin + '/staff/owner-day?shop=warszawa-demo');
+  await owner.getByText('Brak pilnych spraw.').waitFor();
+  assert.equal(await review.count(), 0);
+  await owner.goto(app.origin + '/staff/owner-payments?shopId=warszawa-demo');
+  await period.waitFor();
+  assert.equal(await review.count(), 0);
 });

@@ -67,7 +67,10 @@ export function openRefundCases(db, attemptsForObligation, transaction) {
     ${obligations}
     JOIN refund_cases cases ON cases.id = refund.id
   `;
-  const list = db.prepare(projection + ` WHERE ${shopScope} ORDER BY cases.opened_at DESC, cases.id`);
+  const list = db.prepare(projection + `
+    WHERE ${shopScope} AND (NOT $activeOnly OR cases.status IN ('open', 'in_progress'))
+    ORDER BY cases.opened_at DESC, cases.id
+  `);
   const find = db.prepare(projection + ` WHERE cases.id = $id AND ${shopScope}`);
   const pending = `
     SELECT refund.id, refund.payment_id, obligation.amount, checkout.shop_id, booking.id AS booking_id
@@ -176,8 +179,8 @@ export function openRefundCases(db, attemptsForObligation, transaction) {
       refreshSettlement(obligationId);
     },
     refreshSettlement,
-    list(shopIds = null) {
-      const rows = list.all({ shopIds: shopIds === null ? null : JSON.stringify(shopIds) });
+    list(shopIds = null, { activeOnly = false } = {}) {
+      const rows = list.all({ shopIds: shopIds === null ? null : JSON.stringify(shopIds), activeOnly: Number(activeOnly) });
       return rows.map(row => summary(row, remainingAmount(row, attemptsForObligation(row.id, row.payment_id))));
     },
     listPending(shopIds) {

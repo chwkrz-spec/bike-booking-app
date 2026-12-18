@@ -82,6 +82,7 @@ const assets = new Map([
   ['/assets/styles.css', ['styles.css', 'text/css']],
   ['/assets/common.js', ['common.js', 'text/javascript']],
   ['/assets/operator-refund-cases.js', ['operator-refund-cases.js', 'text/javascript']],
+  ['/assets/refund-case-links.js', ['refund-case-links.js', 'text/javascript']],
   ['/assets/refund-case-timeline.js', ['refund-case-timeline.js', 'text/javascript']],
   ['/assets/country-codes.js', ['country-codes.js', 'text/javascript']],
   ['/assets/renter-language.js', ['renter-language.js', 'text/javascript']],

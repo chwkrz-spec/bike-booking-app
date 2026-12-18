@@ -1,18 +1,14 @@
 import { formatAmount, formatInstant, get, request } from './common.js';
 import { renderRefundCaseTimeline } from './refund-case-timeline.js';
+import { caseLink, caseStatus, refundCaseLink } from './refund-case-links.js';
 
 const registry = '/api/staff/refund-cases';
-const caseStatus = { open: 'Otwarta', in_progress: 'W obsłudze', closed: 'Zamknięta' };
 const financialStatus = { pending: 'Oczekujący', failed: 'Nieudany', completed: 'Zrealizowany' };
 const list = get('refund-case-list');
 const detail = get('refund-case-detail');
 const content = get('refund-case-content');
 const error = get('refund-case-error');
 let generation = 0;
-
-function caseLink(id) {
-  return '/staff?' + new URLSearchParams({ refundCase: id });
-}
 
 export function refundReportLink(id) {
   const link = document.createElement('a');
@@ -25,11 +21,8 @@ function showCases(entries, shops) {
   const names = new Map(shops.map(({ id, name }) => [id, name]));
   for (const entry of entries) {
     const item = document.createElement('li');
-    const link = document.createElement('a');
-    link.href = caseLink(entry.id);
-    link.textContent = 'Sprawdź zwrot';
     item.append(`${names.get(entry.shopId) ?? entry.shopId} · ${formatAmount(entry.amount, 'PLN')} · ` +
-      `${caseStatus[entry.status] ?? entry.status} · `, link);
+      `${caseStatus[entry.status] ?? entry.status} · `, refundCaseLink(entry.id));
     list.append(item);
   }
   get('refund-cases').hidden = entries.length === 0;
