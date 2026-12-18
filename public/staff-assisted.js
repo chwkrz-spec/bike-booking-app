@@ -9,6 +9,7 @@ export function setupAssistedBooking(saves) {
   const returns = get('staff-return');
   const quantities = get('staff-quantities');
   const recipient = get('staff-renter-email');
+  const phone = get('staff-renter-phone');
   const message = get('staff-message');
   const submit = form.querySelector('button');
   let shopPath;
@@ -131,6 +132,7 @@ export function setupAssistedBooking(saves) {
           pickup.value = '';
         }
         recipient.value = original.email;
+        phone.value = original.phone ?? '';
         if (offer.languages.includes(original.language)) language.value = original.language;
         for (const { itemId, input } of inputs) {
           input.value = original.items.find((item) => item.itemId === itemId)?.quantity ?? 0;
@@ -172,6 +174,7 @@ export function setupAssistedBooking(saves) {
     showPrice();
   });
   recipient.addEventListener('input', clearMessage);
+  phone.addEventListener('input', clearMessage);
   language.addEventListener('change', clearMessage);
 
   saves(form, async () => {
@@ -182,7 +185,7 @@ export function setupAssistedBooking(saves) {
     const path = shopPath + '/payment-links' + (replacingId ? '/' + replacingId + '/replace' : '');
     const result = await request(path, {
       requestId, slotId: pickup.value, returnAt: returns.value, items: selected.items,
-      email: recipient.value, language: language.value,
+      email: recipient.value, phone: phone.value, language: language.value,
     });
     if (current !== requestId) return;
     get('staff-message-recipient').textContent = result.message.to + ' · ' + result.message.subject;
