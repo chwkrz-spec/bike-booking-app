@@ -111,7 +111,7 @@ test('Polish staff panel publishes English terms and sends an English checkout t
   t.after(() => browser.close());
   const staff = await browser.newPage({ httpCredentials: { username: 'obsluga', password: 'showcase-credentials' } });
   staff.setDefaultTimeout(5000);
-  await staff.goto(app.origin + '/staff');
+  await staff.goto(app.origin + '/staff?view=operations');
   await staff.getByRole('heading', { name: 'Rezerwacje punktu' }).waitFor();
   await staff.getByLabel('Warunki najmu po angielsku').fill(terms);
   await staff.getByRole('button', { name: 'Zapisz treści dla klientów' }).click();

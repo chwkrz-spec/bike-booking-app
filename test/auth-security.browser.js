@@ -44,6 +44,8 @@ test('Logowanie formularzem, tożsamość sesji, wylogowanie w /staff i /staff/o
   assert.equal(sessionCookie.httpOnly, true);
   assert.equal(sessionCookie.sameSite, 'Lax');
 
+  await page.getByRole('link', { name: 'Rezerwacje punktu' }).click();
+
   // Właściciel tworzy punkt i pracownika anna w panelu
   await page.getByLabel('Nazwa nowego punktu').fill('Punkt A');
   await page.getByRole('button', { name: 'Dodaj punkt' }).click();

@@ -335,7 +335,7 @@ function clearSession() {
   get('session-identity').textContent = '';
   for (const id of [
     'bookings-card', 'assisted-booking', 'shop-admin', 'owner-schedule', 'owner-catalog',
-    'partner-admin', 'policy-admin', 'widgets-admin', 'member-admin', 'owner-dashboard-link',
+    'partner-admin', 'policy-admin', 'widgets-admin', 'member-admin', 'owner-day-link', 'owner-dashboard-link',
     'member-table-container', 'reset-member-password',
   ]) get(id).hidden = true;
   get('reservations').replaceChildren();
@@ -350,13 +350,17 @@ function clearSession() {
 }
 
 async function initializeSession(session) {
+  if (session.role === 'owner' && new URLSearchParams(location.search).get('view') !== 'operations') {
+    location.replace('/staff/owner-day');
+    return;
+  }
   owner = session.role === 'owner';
   get('login-card').hidden = true;
   get('login-error').hidden = true;
   get('session-identity').textContent = session.partnerId + ' · ' + session.username;
   get('session-bar').hidden = false;
   get('bookings-card').hidden = false;
-  get('owner-dashboard-link').hidden = !owner;
+  get('owner-dashboard-link').hidden = get('owner-day-link').hidden = !owner;
   for (const id of ['owner-schedule', 'owner-catalog', 'partner-admin', 'policy-admin', 'member-admin']) get(id).hidden = !owner;
   await refreshShops();
   if (owner) {

@@ -42,7 +42,7 @@ test('Widżet potwierdza rezerwację 100 PLN tylko po zweryfikowanym zdarzeniu S
   await management.getByText('Rezerwacja potwierdzona', { exact: true }).waitFor();
   assert.match(await management.getByTestId('cancellation-refund').textContent(), /40,00\sPLN/);
   const staffPage = await browser.newPage({ httpCredentials: { username: 'obsluga', password: 'showcase-credentials' } });
-  await staffPage.goto(app.origin + '/staff');
+  await staffPage.goto(app.origin + '/staff?view=operations');
   const rows = staffPage.getByRole('row').filter({ hasText: 'widget@example.test' });
   await rows.first().waitFor();
   assert.equal(await rows.count(), 1);

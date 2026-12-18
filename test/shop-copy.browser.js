@@ -9,7 +9,7 @@ test('Właściciel kopiuje ustawienia w panelu i publikuje widżet nowego punktu
   t.after(() => browser.close());
   const owner = await browser.newPage({ httpCredentials: { username: 'obsluga', password: 'showcase-credentials' } });
   owner.setDefaultTimeout(5000);
-  await owner.goto(app.origin + '/staff');
+  await owner.goto(app.origin + '/staff?view=operations');
   await owner.getByLabel('Minimalne wyprzedzenie (minuty)').fill('60');
   await owner.getByLabel('Wyjątki według daty').fill('2027-01-15 11:00–12:00');
   await owner.getByRole('button', { name: 'Zapisz ustawienia punktu' }).click();
