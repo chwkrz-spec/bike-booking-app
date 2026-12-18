@@ -1,4 +1,5 @@
 import { formatAmount, formatInstant, get, request } from './common.js';
+import { renderRefundCaseTimeline } from './refund-case-timeline.js';
 
 const registry = '/api/staff/refund-cases';
 const caseStatus = { open: 'Otwarta', in_progress: 'W obsłudze', closed: 'Zamknięta' };
@@ -13,6 +14,13 @@ function caseLink(id) {
   return '/staff?' + new URLSearchParams({ refundCase: id });
 }
 
+export function refundReportLink(id) {
+  const link = document.createElement('a');
+  link.href = '/staff?' + new URLSearchParams({ view: 'operations', refundReport: id });
+  link.textContent = 'Zgłoś problem ze zwrotem';
+  return link;
+}
+
 function showCases(entries, shops) {
   const names = new Map(shops.map(({ id, name }) => [id, name]));
   for (const entry of entries) {
@@ -25,6 +33,48 @@ function showCases(entries, shops) {
     list.append(item);
   }
   get('refund-cases').hidden = entries.length === 0;
+}
+
+function messageForm(id, action, fieldLabel, buttonLabel, newCase = false) {
+  const form = document.createElement('form');
+  const label = document.createElement('label');
+  const message = document.createElement('textarea');
+  message.required = true;
+  message.maxLength = 2000;
+  label.textContent = fieldLabel;
+  label.append(message);
+  const submit = document.createElement('button');
+  submit.type = 'submit';
+  submit.textContent = buttonLabel;
+  form.append(label, submit);
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    const current = generation;
+    const buttons = content.querySelectorAll('button[type="submit"]');
+    buttons.forEach(button => { button.disabled = true; });
+    error.hidden = true;
+    try {
+      const updated = await request(`${registry}/${id}/${action}`, { message: message.value });
+      if (current !== generation) return;
+      if (newCase) location.replace(caseLink(updated.id));
+      else {
+        showDetail(updated);
+        get('refund-history-title').focus();
+      }
+    } catch (failure) {
+      if (current !== generation) return;
+      error.textContent = failure.message;
+      error.hidden = false;
+      buttons.forEach(button => { button.disabled = false; });
+    }
+  });
+  return form;
+}
+
+function showPending(entry) {
+  const description = document.createElement('p');
+  description.textContent = `${formatAmount(entry.amount, 'PLN')} · Płatność ${entry.paymentId} · Oczekujący`;
+  content.replaceChildren(description, messageForm(entry.id, 'report', 'Opis problemu', 'Wyślij zgłoszenie', true));
 }
 
 function showDetail(entry) {
@@ -52,7 +102,16 @@ function showDetail(entry) {
       (financialStatus[attempt.status] ?? attempt.status);
     attempts.append(item);
   }
-  content.append(facts, heading, attempts);
+  content.replaceChildren(facts, heading, attempts);
+  const historyTitle = document.createElement('h3');
+  historyTitle.id = 'refund-history-title';
+  historyTitle.tabIndex = -1;
+  historyTitle.textContent = 'Zgłoszenia i notatki';
+  const timeline = document.createElement('div');
+  renderRefundCaseTimeline(timeline, entry.timeline);
+  content.append(historyTitle, timeline,
+    messageForm(entry.id, 'report', 'Opis problemu', 'Wyślij zgłoszenie'),
+    messageForm(entry.id, 'notes', 'Treść notatki', 'Dodaj notatkę'));
   if (entry.bookingId) {
     const link = document.createElement('a');
     link.href = '/staff?' + new URLSearchParams({ view: 'operations', shop: entry.shopId, booking: entry.bookingId });
@@ -74,15 +133,30 @@ export function clearRefundCases() {
 export async function loadRefundCases(shops) {
   clearRefundCases();
   const current = generation;
-  const id = new URLSearchParams(window.location.search).get('refundCase');
+  const params = new URLSearchParams(window.location.search);
+  const caseId = params.get('refundCase');
+  const reportId = params.get('refundReport');
+  const id = caseId || reportId;
+  const title = get('refund-case-title');
+  title.textContent = 'Sprawa zwrotu środków';
   if (id) detail.hidden = false;
   try {
     if (id && !/^[\w-]+$/.test(id)) throw new Error('Nie znaleziono sprawy zwrotu środków.');
+    if (reportId && !caseId) {
+      const pending = (await request(registry + '/pending')).find(entry => entry.id === reportId);
+      if (current !== generation) return;
+      if (pending) {
+        title.textContent = 'Zgłoś problem ze zwrotem';
+        showPending(pending);
+        title.focus();
+        return;
+      }
+    }
     const result = await request(id ? `${registry}/${id}` : registry);
     if (current !== generation) return;
     if (id) {
       showDetail(result);
-      get('refund-case-title').focus();
+      title.focus();
     } else showCases(result, shops);
   } catch (failure) {
     if (current !== generation) return;
