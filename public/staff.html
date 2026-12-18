@@ -65,12 +65,16 @@
       </div>
     </section>
     <section class="booking-card" id="assisted-booking" aria-labelledby="assisted-title" hidden>
-      <h2 id="assisted-title">Rezerwacja przygotowana przez obsługę</h2>
+      <h2 id="assisted-title" tabindex="-1">Rezerwacja przygotowana przez obsługę</h2>
       <div id="staff-link-controls" hidden>
         <label for="staff-link-to-replace">Link do poprawienia</label>
         <select id="staff-link-to-replace"></select>
       </div>
-      <p id="staff-no-slots" hidden>Brak dostępnych terminów.</p>
+      <div id="staff-pickup-date-control" hidden>
+        <label for="staff-pickup-date">Data odbioru</label>
+        <input type="date" id="staff-pickup-date">
+      </div>
+      <p id="staff-no-slots" role="status" hidden>Brak dostępnych terminów.</p>
       <form id="staff-payment-link">
         <label for="staff-pickup">Termin odbioru</label>
         <select id="staff-pickup" required></select>
