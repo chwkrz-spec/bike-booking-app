@@ -46,6 +46,27 @@
         </div>
       </div>
       <p id="day-no-shops" hidden>Brak punktów wypożyczalni.</p>
+      <div id="day-navigation" class="day-navigation" hidden>
+        <button id="day-previous" type="button" class="ghost-btn" aria-label="Poprzedni dzień">←</button>
+        <button id="day-today" type="button" class="ghost-btn">Dzisiaj</button>
+        <button id="day-next" type="button" class="ghost-btn" aria-label="Następny dzień">→</button>
+        <button id="day-calendar-open" type="button" class="ghost-btn" aria-haspopup="dialog">Kalendarz</button>
+      </div>
+      <dialog id="day-calendar" aria-labelledby="day-calendar-title">
+        <h2 id="day-calendar-title">Kalendarz</h2>
+        <div class="day-calendar-heading">
+          <button id="day-calendar-previous" type="button" class="ghost-btn" aria-label="Poprzedni miesiąc">←</button>
+          <strong id="day-calendar-month" aria-live="polite"></strong>
+          <button id="day-calendar-next" type="button" class="ghost-btn" aria-label="Następny miesiąc">→</button>
+        </div>
+        <div class="day-calendar-grid" aria-hidden="true">
+          <span>Pn</span><span>Wt</span><span>Śr</span><span>Cz</span><span>Pt</span><span>So</span><span>Nd</span>
+        </div>
+        <div id="day-calendar-days" class="day-calendar-grid"></div>
+        <form method="dialog">
+          <button type="submit" class="ghost-btn">Zamknij</button>
+        </form>
+      </dialog>
       <div id="day-schedule" hidden>
         <div class="day-counts">
           <div class="day-card" role="group" aria-labelledby="planned-pickups-label">
@@ -70,6 +91,11 @@
       <dialog id="day-details" aria-labelledby="day-details-title">
         <h2 id="day-details-title"></h2>
         <p id="day-details-status"></p>
+        <dl id="day-details-timing"></dl>
+        <section id="day-details-history" aria-labelledby="day-details-history-title" hidden>
+          <h3 id="day-details-history-title">Historia zmian terminu</h3>
+          <ul id="day-details-changes"></ul>
+        </section>
         <dl id="day-details-contact"></dl>
         <form method="dialog">
           <button type="submit">Zamknij</button>
