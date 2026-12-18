@@ -202,6 +202,10 @@ async function refreshDay(dateToLoad = selectedDate) {
     previousDay.disabled = adjacentDay(-1) === null;
     nextDay.disabled = adjacentDay(1) === null;
     if (shopId === null) return;
+    const bookingParams = new URLSearchParams({
+      view: 'operations', shop: shopId, pickupDate: date < today ? 'next' : date,
+    });
+    get('day-new-booking').href = '/staff?' + bookingParams + '#assisted-booking';
     try {
       localStorage.setItem(shopStorageKey, shopId);
     } catch {
@@ -240,7 +244,7 @@ async function initializeSession(session) {
       // Keep the first accessible shop when browser storage is disabled.
     }
     get('day-shop-control').hidden = shops.length === 0;
-    await refreshDay();
+    await refreshDay(new URLSearchParams(location.search).get('date') ?? undefined);
   } catch (error) {
     if (current === requestNumber) showError(error);
   }
