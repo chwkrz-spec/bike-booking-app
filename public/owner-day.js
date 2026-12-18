@@ -24,6 +24,23 @@ const closedLabels = { cancelled: 'Rezerwacja anulowana', no_show: 'Nieodebranie
 const shop = get('day-shop');
 const details = get('day-details');
 const calendarDialog = get('day-calendar');
+const searchDialog = get('day-search');
+const searchButton = get('day-search-open');
+const searchQuery = get('day-search-query');
+const searchActions = [
+  { selector: '#day-new-booking', keywords: 'przygotuj rezerwację link do płatności' },
+  { selector: '[data-shop-settings="hours"]', keywords: 'zmień godziny punktu' },
+  { selector: '#day-members-link', title: 'Reset hasła pracownika', hash: 'reset-member-password', keywords: 'zmień hasło zarządzanie hasłami' },
+  { selector: '#day-header-shops', keywords: 'porównaj lokalizacje wypożyczalni' },
+  { selector: '#day-payments-link', keywords: 'podsumowanie ostatnich siedmiu dni zwroty stripe connect' },
+  { selector: '#day-home-link', keywords: 'odbiory i przyjęcia kalendarz' },
+  { selector: '#day-members-link', keywords: 'konta uprawnienia zespołu dodaj pracownika' },
+  { selector: '#day-header-dashboard', keywords: 'raport wyniki wypożyczalni' },
+  { selector: '#day-operations-link', keywords: 'obsługa rezerwacji odbiór przyjęcie' },
+  { selector: '[data-shop-settings="stock"]', keywords: 'sprzęt rowery stan magazynowy' },
+  { selector: '[data-shop-settings="rules"]', keywords: 'wyprzedzenie i horyzont' },
+  { selector: '[data-shop-settings="overview"]', keywords: 'ustawienia wypożyczalni i punktu polityka anulowania' },
+];
 const previousDay = get('day-previous');
 const nextDay = get('day-next');
 let selectedDate;
@@ -44,6 +61,45 @@ function element(tag, value) {
   const node = document.createElement(tag);
   node.textContent = value;
   return node;
+}
+
+function searchable(value) {
+  return value.toLocaleLowerCase('pl').normalize('NFD').replace(/\p{Diacritic}/gu, '').replaceAll('ł', 'l');
+}
+
+function renderSearchResults() {
+  const terms = searchable(searchQuery.value.trim()).split(/\s+/);
+  const results = [];
+  for (const { selector, title, hash, keywords } of searchActions) {
+    const source = document.querySelector(selector);
+    if (!source?.hasAttribute('href') || source.closest('[hidden]')) continue;
+    const label = title ?? source.textContent;
+    const description = searchable(label + ' ' + keywords);
+    if (!terms.every((term) => description.includes(term))) continue;
+    const link = element('a', label);
+    const url = new URL(source.href);
+    if (hash) url.hash = hash;
+    link.href = url.href;
+    const item = element('li', '');
+    item.append(link);
+    results.push(item);
+  }
+  get('day-search-results').replaceChildren(...results);
+  get('day-search-status').textContent = results.length === 0 ? 'Brak wyników.' : 'Liczba wyników: ' + results.length;
+}
+
+function openSearch() {
+  if (get('day-plan').hidden || !selectedDate || navigationPending) return false;
+  if (searchDialog.open) {
+    searchQuery.focus();
+    return true;
+  }
+  if (document.querySelector('dialog[open]')) return false;
+  searchQuery.value = '';
+  renderSearchResults();
+  searchButton.focus();
+  searchDialog.showModal();
+  return true;
 }
 
 function statusText({ type, status }) {
@@ -329,6 +385,7 @@ function clearSession() {
   navigationPending = false;
   if (details.open) details.close();
   if (calendarDialog.open) calendarDialog.close();
+  if (searchDialog.open) searchDialog.close();
   selectedDate = undefined;
   get('day-navigation').hidden = true;
   get('day-plan').hidden = true;
@@ -389,7 +446,16 @@ async function refreshDay(dateToLoad, { keepDetails = false } = {}) {
     const memberParams = new URLSearchParams({ date });
     if (shopId !== null) memberParams.set('shop', shopId);
     get('day-members-link').href = '/staff/owner-staff?' + memberParams;
-    if (shopId === null) return;
+    get('day-home-link').href = '/staff/owner-day?' + memberParams;
+    const paymentParams = new URLSearchParams(shopId === null ? {} : { shopId });
+    get('day-payments-link').href = '/staff/owner-payments' + (paymentParams.size ? '?' + paymentParams : '');
+    const operationsParams = new URLSearchParams(memberParams);
+    operationsParams.set('view', 'operations');
+    get('day-operations-link').href = '/staff?' + operationsParams;
+    if (shopId === null) {
+      if (searchDialog.open && calendarChanged) renderSearchResults();
+      return;
+    }
     const bookingParams = new URLSearchParams({
       view: 'operations', shop: shopId, pickupDate: date < today ? 'next' : date,
     });
@@ -408,6 +474,7 @@ async function refreshDay(dateToLoad, { keepDetails = false } = {}) {
     get('day-empty').hidden = operations.length > 0;
     renderAttention(attention);
     schedule.hidden = false;
+    if (searchDialog.open && calendarChanged) renderSearchResults();
     return data;
   } catch (error) {
     if (current === requestNumber) showError(error);
@@ -470,6 +537,22 @@ async function initializeSession(session) {
 }
 
 bindStaffAuth({ onLogin: initializeSession, onLogout: clearSession });
+searchButton.addEventListener('click', openSearch);
+searchQuery.addEventListener('input', renderSearchResults);
+searchQuery.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape') {
+    event.preventDefault();
+    searchDialog.close();
+  }
+});
+searchDialog.addEventListener('close', () => {
+  if (!get('day-plan').hidden) searchButton.focus();
+});
+document.addEventListener('keydown', (event) => {
+  if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === 'k' && openSearch()) {
+    event.preventDefault();
+  }
+});
 shop.addEventListener('change', () => refreshDay(followToday ? undefined : selectedDate));
 previousDay.addEventListener('click', () => navigateDay(adjacentDay(-1)));
 nextDay.addEventListener('click', () => navigateDay(adjacentDay(1)));

@@ -61,3 +61,44 @@ test('Właściciel zmienia godziny wybranego punktu i wraca do tej samej daty Pl
   await owner.locator('#day-date[datetime="' + selectedDate + '"]').waitFor();
   assert.equal(await shop.inputValue(), 'warszawa-demo');
 });
+
+test('Wyszukiwarka działań otwiera ustawienia godzin wybranego punktu', async (t) => {
+  const app = await startTestApp(t);
+  const alternate = await app.request('/api/staff/shops', {
+    method: 'POST', body: { name: 'Warsztat nad Wisłą' }, headers: { Authorization: staffAuthorization },
+  });
+  assert.equal(alternate.status, 201);
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const owner = await browser.newPage({
+    httpCredentials: { username: 'obsluga', password: 'showcase-credentials' },
+  });
+  owner.setDefaultTimeout(4000);
+  await owner.goto(app.origin + '/staff');
+  const shop = owner.getByLabel('Punkt', { exact: true });
+  await shop.selectOption(alternate.body.id);
+  await owner.getByRole('link', { name: 'Godziny otwarcia', exact: true }).waitFor();
+
+  const search = owner.getByRole('button', { name: 'Szukaj', exact: true });
+  const dialog = owner.getByRole('dialog', { name: 'Znajdź zadanie' });
+  await search.click();
+  await dialog.getByRole('searchbox').fill('platnosci');
+  await dialog.getByRole('link', { name: 'Płatności', exact: true }).waitFor();
+  await owner.keyboard.press('Escape');
+  await owner.waitForFunction(() => document.activeElement?.textContent === 'Szukaj');
+  await owner.keyboard.press('Control+k');
+  await dialog.getByRole('searchbox').fill('godziny');
+  await dialog.getByRole('link', { name: 'Godziny otwarcia' }).click();
+
+  await owner.getByLabel('Poniedziałek', { exact: true }).waitFor();
+  assert.equal(await shop.inputValue(), alternate.body.id);
+  await owner.getByRole('link', { name: 'Wróć do Planu dnia' }).click();
+  await owner.locator('#day-date[datetime="2027-01-15"]').waitFor();
+  assert.equal(await shop.inputValue(), alternate.body.id);
+
+  await search.click();
+  await dialog.getByRole('searchbox').fill('platnosci');
+  await dialog.getByRole('link', { name: 'Płatności', exact: true }).click();
+  await owner.getByRole('heading', { name: 'Płatności online' }).waitFor();
+  assert.equal(await shop.inputValue(), alternate.body.id);
+});
