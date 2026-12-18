@@ -26,6 +26,8 @@
       <span id="session-identity"></span>
       <button id="logout-button" type="button" class="ghost-btn">Wyloguj</button>
     </div>
+    <p id="error" class="error" role="alert" hidden></p>
+    <p id="saved" role="status" hidden></p>
     <p class="error" id="refund-case-error" role="alert" hidden></p>
     <section class="booking-card" id="refund-case-detail" aria-labelledby="refund-case-title" hidden>
       <h2 id="refund-case-title" tabindex="-1">Sprawa zwrotu środków</h2>
@@ -40,8 +42,6 @@
       <h1 id="page-title">Rezerwacje punktu</h1>
       <a href="/staff/owner-day" id="owner-day-link" hidden>Plan dnia</a>
       <a href="/staff/owner-dashboard" id="owner-dashboard-link" hidden>Wyniki Partnera</a>
-      <p id="error" class="error" role="alert" hidden></p>
-      <p id="saved" role="status" hidden></p>
       <label for="staff-shop" id="staff-shop-label" hidden>Punkt</label>
       <select id="staff-shop" hidden></select>
       <nav id="owner-settings-links" aria-label="Ustawienia" hidden>
@@ -56,7 +56,7 @@
         <a href="#widget-branding-heading">Widżety rezerwacji</a>
         <a href="#partner-title">Dane sprzedawcy</a>
         <a href="#policy-admin">Polityka anulowania</a>
-        <a href="/staff/owner-staff">Konta pracowników</a>
+        <a href="#member-admin">Konta pracowników</a>
       </nav>
       <button id="refresh-bookings" type="button" class="secondary" hidden>Odśwież rezerwacje</button>
       <p id="no-shops" hidden>Brak przypisanych punktów.</p>
@@ -231,7 +231,8 @@
       <div id="widget-list" class="widget-list"></div>
     </section>
     <section class="booking-card" id="member-admin" aria-labelledby="member-title" hidden>
-      <h2 id="member-title">Pracownicy</h2>
+      <a href="/staff/owner-day" id="member-return-link" hidden>Wróć do Planu dnia</a>
+      <h2 id="member-title" tabindex="-1">Pracownicy</h2>
       <form id="create-member">
         <label for="member-login">Login pracownika</label>
         <input id="member-login" name="username" required minlength="3" maxlength="50" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false">

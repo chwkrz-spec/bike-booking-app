@@ -29,6 +29,7 @@
           <a href="/staff/owner-day" aria-current="page">Plan dnia</a>
           <a href="/staff/owner-payments">Płatności</a>
           <a href="/staff/owner-dashboard">Wyniki Partnera</a>
+          <a href="/staff/owner-staff" id="day-members-link">Pracownicy</a>
           <a href="/staff?view=operations">Rezerwacje punktu</a>
           <a data-shop-settings="overview" hidden>Ustawienia</a>
         </nav>
@@ -110,6 +111,9 @@
           <ul id="day-details-changes"></ul>
         </section>
         <dl id="day-details-contact"></dl>
+        <p id="day-details-error" class="error" role="alert" hidden></p>
+        <p id="day-details-saved" role="status" hidden></p>
+        <div id="day-details-actions"></div>
         <form method="dialog">
           <button type="submit">Zamknij</button>
         </form>

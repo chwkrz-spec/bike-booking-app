@@ -73,6 +73,7 @@ function enforceStaffCsrf(request, { canonicalOrigin, allowBasicCompatibility = 
 const staffPages = new Map([
   ['/staff', 'staff.html'],
   ['/staff/owner-day', 'owner-day.html'],
+  ['/staff/owner-staff', 'staff.html'],
   ['/staff/owner-payments', 'owner-payments.html'],
   ['/staff/owner-dashboard', 'owner-dashboard.html'],
 ]);

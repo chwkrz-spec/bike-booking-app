@@ -132,7 +132,7 @@ export function pickupControls(booking, saves, refreshShop) {
   saves(form, async () => {
     const items = fields.map(({ itemId, inputs }) => ({ itemId, units: inputs.map((input) => input.value) }));
     await request('/api/staff/shops/' + booking.shopId + '/bookings/' + booking.id + '/pickup', { items });
-    await refreshShop();
+    await refreshShop?.();
     return 'Zapisano wydane rowery.';
   });
   return details;
