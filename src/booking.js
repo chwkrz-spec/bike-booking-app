@@ -26,14 +26,19 @@ const withdrawnTerms = 'English rental terms are no longer available.';
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const internationalPhone = /^\+[1-9]\d{0,3}[\s-]+(?!0)[1-9][\d ()-]*$/;
 
-function renterDetails(input, bikeCount, phoneRequired) {
-  const email = renterEmail(input.email);
-  const phone = typeof input.phone === 'string' ? input.phone.trim() : '';
-  const riderHeights = input.riderHeights === undefined ? [input.riderHeight] : input.riderHeights;
-  const phoneDigits = phone.replace(/[^0-9]/g, '').length;
-  if ((phoneRequired || input.phone !== undefined) && (!internationalPhone.test(phone) || phoneDigits < 7 || phoneDigits > 15)) {
+function renterPhone(value, required = true) {
+  const phone = typeof value === 'string' ? value.trim() : value;
+  if (!required && (phone == null || phone === '')) return null;
+  if (typeof phone !== 'string' || !internationalPhone.test(phone) || !/^\d{7,15}$/.test(phone.replace(/\D/g, ''))) {
     throw new OperationError(400, 'Podaj prawidłowy numer telefonu.');
   }
+  return phone;
+}
+
+function renterDetails(input, bikeCount, staffContact) {
+  const email = staffContact ? staffContact.email : renterEmail(input.email);
+  const phone = staffContact ? staffContact.phone : renterPhone(input.phone);
+  const riderHeights = input.riderHeights === undefined ? [input.riderHeight] : input.riderHeights;
   if (!Array.isArray(riderHeights) || riderHeights.length !== bikeCount ||
       riderHeights.some((height) => !Number.isInteger(height) || height < 50 || height > 250)) {
     throw new OperationError(400, 'Podaj jeden wzrost w centymetrach dla każdego roweru (50–250).');
@@ -370,8 +375,8 @@ export function openBooking({
       AND (c.status = 'confirmed' OR (c.status IN ('held', 'payment') AND c.deadline > ?))
   `);
   const insertCheckout = db.prepare(`
-    INSERT INTO checkouts (id, request_id, shop_id, category_id, pickup_at, return_at, total, status, deadline)
-    VALUES (?, ?, ?, ?, ?, ?, ?, 'held', ?)
+    INSERT INTO checkouts (id, request_id, shop_id, category_id, pickup_at, return_at, total, status, deadline, phone)
+    VALUES (?, ?, ?, ?, ?, ?, ?, 'held', ?, ?)
   `);
   const insertCart = db.prepare('INSERT INTO checkout_carts (checkout_id, items) VALUES (?, ?)');
   const recordHeights = db.prepare('UPDATE checkout_carts SET rider_heights = ? WHERE checkout_id = ?');
@@ -573,10 +578,14 @@ export function openBooking({
     return { ...state, total, revision, quoteVersion, priceDifference: total - row.total, canApprove: total === row.total };
   }
 
-  function persistHold({ shopId, pickupAt, returnAt, total, items }, time, { requestId, channel, language, deadline }) {
+  function persistHold({ shopId, pickupAt, returnAt, total, items }, time, {
+    requestId, channel, language, deadline, phone = null,
+  }) {
     const id = randomUUID();
     const firstBike = items.find(({ kind }) => kind === 'bike').itemId;
-    insertCheckout.run(id, requestId ?? null, shopId, firstBike, pickupAt, returnAt, total, deadline ?? (time + holdDuration));
+    insertCheckout.run(
+      id, requestId ?? null, shopId, firstBike, pickupAt, returnAt, total, deadline ?? (time + holdDuration), phone,
+    );
     insertCart.run(id, JSON.stringify(items));
     if (language !== 'pl') storeLanguage.run(id, language);
     policies.rememberInitialTerms(id, shopId, channel, language);
@@ -584,7 +593,7 @@ export function openBooking({
   }
 
   function reserveSelection({ shopId, categoryId, slotId, returnAt, items }, time, {
-    requestId, channel = 'widget', excludeCheckoutId, language = 'pl', deadline,
+    requestId, channel = 'widget', excludeCheckoutId, language = 'pl', deadline, phone,
   } = {}) {
     const inventory = management.inventory(shopId);
     const selected = selectionItems(items, categoryId, inventory);
@@ -612,7 +621,7 @@ export function openBooking({
     }
     const cart = pricingForPickup(calendar, slot.pickupAt, inventory).cart(slot.returnAt, selected);
     const total = cart.reduce((sum, item) => sum + item.quantity * item.unitTotal, 0);
-    return persistHold({ shopId, ...slot, total, items: cart }, time, { requestId, channel, language, deadline });
+    return persistHold({ shopId, ...slot, total, items: cart }, time, { requestId, channel, language, deadline, phone });
   }
 
   function staffPaymentLink(shopId, id) {
@@ -808,9 +817,9 @@ export function openBooking({
     if (payment) return withPaymentId(describeCheckout(current, time, payment), payment.id);
 
     const link = assisted.get(current.id);
-    const details = link ? { ...input, email: link.recipient } : input;
+    const staffContact = link && { email: link.recipient, phone: current.phone };
     const count = bikeCount(current);
-    const { email, phone, riderHeights } = renterDetails(details, count, !link);
+    const { email, phone, riderHeights } = renterDetails(input, count, staffContact);
     const terms = policies.accept(current, input.termsVersion, link ? 'staff' : 'widget', languageOf(current));
     const paymentId = randomUUID();
     payments.create(paymentId, id);
@@ -818,11 +827,11 @@ export function openBooking({
     recordHeights.run(JSON.stringify(riderHeights), id);
     if (!link) {
       if (input.requestResumeLink === true) {
-        resumes.schedule(id, { ...details, email, phone, riderHeights }, count);
+        resumes.schedule(id, { ...input, email, phone, riderHeights }, count);
         scheduleResumeFlush();
       } else {
         resumes.cancelRequest(id);
-        resumes.save(id, { ...details, email, phone, riderHeights }, count);
+        resumes.save(id, { ...input, email, phone, riderHeights }, count);
       }
     }
     return withPaymentId(describeCheckout(checkout(id), time, checkoutPayment.get(id)), paymentId);
@@ -967,7 +976,8 @@ export function openBooking({
       const time = now();
       const includePaymentUrl = usesSimulatorForShop(shopId);
       return pendingStaffLinks.all(shopId, time).map((row) => ({
-        ...checkoutSummary(row, time, undefined, { includePaymentUrl }), email: row.recipient, language: row.language,
+        ...checkoutSummary(row, time, undefined, { includePaymentUrl }),
+        email: row.recipient, phone: row.phone, language: row.language,
       }));
     },
     sendStaffPaymentLink(actor, shopId, input, replacingId) {
@@ -977,6 +987,7 @@ export function openBooking({
         const { requestId, language = original?.link.language ?? 'pl' } = input;
         validateRequestId(requestId);
         const email = renterEmail(input.email);
+        const phone = renterPhone(input.phone, false);
         const time = now();
         const operation = replacingId ? 'staff-replace:' + replacingId : 'staff';
         const key = requestId && operation + ':' + actor.username + ':' + requestId;
@@ -990,12 +1001,15 @@ export function openBooking({
           if (link.recipient !== email || link.language !== language) {
             throw new OperationError(409, 'Ta próba dotyczy innego odbiorcy lub języka.');
           }
+          if ((retry.phone || null) !== phone) {
+            throw new OperationError(409, 'Ta próba dotyczy innego numeru telefonu.');
+          }
           return assisted.delivery(describeCheckout(retry, time, checkoutPayment.get(retry.id)), demo);
         }
         if (original) requireReplaceable(original.row);
         assisted.validateLanguage(shopId, language);
         const row = reserveSelection(selection, time, {
-          requestId: key, channel: 'staff', excludeCheckoutId: replacingId, language,
+          requestId: key, channel: 'staff', excludeCheckoutId: replacingId, language, phone,
         });
         const { shop } = management.publicShop(shopId);
         const summary = checkoutSummary(row, time, undefined, { includePaymentUrl });
