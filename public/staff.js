@@ -18,7 +18,9 @@ const partnerForm = get('partner-settings');
 const policyForm = get('cancellation-policy');
 const policyPath = '/api/staff/cancellation-policy';
 const bookingStatus = { confirmed: 'Potwierdzona', cancelled: 'Anulowana', no_show: 'No-Show' };
+const memberPage = location.pathname === '/staff/owner-staff';
 const assignmentForm = get('assignment');
+const assignmentShop = get('assignment-shop');
 const resetMemberForm = get('reset-member-password');
 const loginForm = get('login-form');
 const boundForms = new WeakSet();
@@ -228,13 +230,13 @@ async function refreshMembers(selected) {
   }
   get('member-table-container').hidden = members.length === 0;
   resetMemberForm.hidden = members.length === 0;
-  assignmentForm.hidden = members.length === 0 || shopSelect.options.length === 0;
+  assignmentForm.hidden = members.length === 0 || assignmentShop.options.length === 0;
   assignmentState();
 }
 
 async function refreshShops(selected = shopSelect.value) {
   const shops = await request('/api/staff/shops');
-  for (const select of [shopSelect, get('assignment-shop')]) {
+  for (const select of [shopSelect, assignmentShop]) {
     select.replaceChildren(...shops.map(({ id, name }) => new Option(name, id)));
     if (shops.some(({ id }) => id === selected)) select.value = selected;
   }
@@ -335,7 +337,7 @@ saves(assignmentForm, async () => {
 const refreshAssistedBooking = setupAssistedBooking(saves);
 shopSelect.addEventListener('change', refreshShop);
 get('assignment-member').addEventListener('change', assignmentState);
-get('assignment-shop').addEventListener('change', assignmentState);
+assignmentShop.addEventListener('change', assignmentState);
 assignmentForm.elements.assigned.addEventListener('change', () => {
   assignmentForm.elements.canRefund.disabled = !assignmentForm.elements.assigned.checked;
 });
@@ -357,7 +359,9 @@ function clearSession() {
   get('reservations').replaceChildren();
   get('member-rows').replaceChildren();
   resetMemberForm.reset();
+  get('create-member').reset();
   shopSelect.replaceChildren();
+  assignmentShop.replaceChildren();
   get('error').hidden = true;
   get('saved').hidden = true;
   get('login-error').hidden = true;
@@ -365,9 +369,34 @@ function clearSession() {
   get('login-card').hidden = false;
 }
 
+async function initializeMemberPage(params) {
+  document.title = 'Pracownicy';
+  const returnParams = new URLSearchParams();
+  for (const key of ['date', 'shop']) {
+    if (params.get(key)) returnParams.set(key, params.get(key));
+  }
+  const link = get('member-return-link');
+  link.href = '/staff/owner-day' + (returnParams.size ? '?' + returnParams : '');
+  link.hidden = false;
+  const shops = await request('/api/staff/shops');
+  assignmentShop.replaceChildren(...shops.map(({ id, name }) => new Option(name, id)));
+  if (shops.some(({ id }) => id === params.get('shop'))) assignmentShop.value = params.get('shop');
+  await refreshMembers();
+  get('member-admin').hidden = false;
+  if (location.hash === '#reset-member-password' && !resetMemberForm.hidden) {
+    get('reset-member').focus();
+  } else {
+    get('member-title').focus();
+  }
+}
+
 async function initializeSession(session) {
   const params = new URLSearchParams(window.location.search);
-  if (session.role === 'owner' && params.get('view') !== 'operations' && !params.get('refundCase')) {
+  if (memberPage && session.role !== 'owner') {
+    location.replace('/staff');
+    return;
+  }
+  if (!memberPage && session.role === 'owner' && params.get('view') !== 'operations' && !params.get('refundCase')) {
     location.replace('/staff/owner-day');
     return;
   }
@@ -382,6 +411,10 @@ async function initializeSession(session) {
   get('login-error').hidden = true;
   get('session-identity').textContent = session.partnerId + ' · ' + session.username;
   get('session-bar').hidden = false;
+  if (memberPage) {
+    await initializeMemberPage(params);
+    return;
+  }
   get('bookings-card').hidden = false;
   get('owner-dashboard-link').hidden = get('owner-day-link').hidden = !owner;
   for (const id of ['owner-schedule', 'owner-catalog', 'partner-admin', 'policy-admin', 'member-admin']) get(id).hidden = !owner;
@@ -410,7 +443,7 @@ try {
 } catch (error) {
   if (error.status === 401) clearSession();
   else {
-    get('bookings-card').hidden = false;
+    if (!memberPage) get('bookings-card').hidden = false;
     showError(error);
   }
 }
