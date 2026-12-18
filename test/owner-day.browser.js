@@ -1,0 +1,98 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { chromium } from 'playwright';
+import { staffAuthorization, startTestApp } from './support.js';
+
+test('Właściciel zaczyna w Planie dnia, a pracownik w rezerwacjach punktu', async (t) => {
+  const app = await startTestApp(t, {
+    date: '2027-01-15T23:15:00.000Z',
+    allowBasicAuth: false,
+    demoOwners: [{ partnerId: 'owner-day-test', username: 'szef', password: 'owner-day-password' }],
+  });
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+
+  async function login(page, username, password) {
+    await page.goto(app.origin + '/staff');
+    await page.getByLabel('Identyfikator wypożyczalni').fill('owner-day-test');
+    await page.getByLabel('Login', { exact: true }).fill(username);
+    await page.getByLabel('Hasło', { exact: true }).fill(password);
+    await page.getByRole('button', { name: 'Zaloguj' }).click();
+  }
+
+  const owner = await browser.newPage({ viewport: { width: 360, height: 800 }, timezoneId: 'UTC' });
+  owner.setDefaultTimeout(4000);
+  await login(owner, 'szef', 'owner-day-password');
+  await owner.getByRole('heading', { name: 'Plan dnia' }).waitFor();
+  await owner.getByText('sobota, 16 stycznia 2027').waitFor();
+  assert.ok(await owner.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+
+  await owner.getByRole('link', { name: 'Wyniki Partnera' }).click();
+  await owner.getByRole('heading', { name: 'Wyniki Partnera' }).waitFor();
+  await owner.getByRole('link', { name: 'Rezerwacje punktu' }).click();
+  await owner.getByLabel('Login pracownika').fill('mechanik');
+  await owner.getByLabel('Hasło początkowe').fill('mechanik-initial-password');
+  await owner.getByRole('button', { name: 'Dodaj pracownika' }).click();
+  await owner.getByText('Dodano pracownika.').waitFor();
+
+  const staff = await browser.newPage();
+  staff.setDefaultTimeout(4000);
+  await login(staff, 'mechanik', 'mechanik-initial-password');
+  await staff.getByRole('heading', { name: 'Rezerwacje punktu' }).waitFor();
+  assert.equal(new URL(staff.url()).pathname, '/staff');
+  assert.equal((await staff.goto(app.origin + '/staff/owner-day')).status(), 403);
+});
+
+test('Właściciel widzi dzisiejsze operacje i kontakt oraz wraca do ostatniego punktu', async (t) => {
+  const app = await startTestApp(t);
+  const post = (path, body = {}, headers) => app.request(path, { method: 'POST', body, headers });
+  const alternate = await post('/api/staff/shops', { name: 'Drugi punkt' }, { Authorization: staffAuthorization });
+  assert.equal(alternate.status, 201);
+
+  const hold = await post('/api/checkouts', {
+    shopId: 'warszawa-demo', slotId: '2027-01-15T14:00:00.000Z', returnAt: '2027-01-15T15:00:00.000Z',
+    items: [{ itemId: 'rower-turystyczny', quantity: 1 }, { itemId: 'kask', quantity: 1 }],
+  });
+  assert.equal(hold.status, 201);
+  const payment = await post('/api/checkouts/' + hold.body.id + '/payment', {
+    email: 'renter@example.test', phone: '+48 500 123 456', riderHeight: 176, acceptedTerms: true,
+  });
+  assert.equal(payment.status, 200);
+  const paymentId = payment.body.paymentUrl.split('/').at(-1);
+  await post('/api/simulator/payments/' + paymentId + '/pay');
+  assert.equal((await post('/api/payment-notifications', { paymentId })).body.status, 'confirmed');
+
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const owner = await browser.newPage({
+    viewport: { width: 360, height: 800 },
+    httpCredentials: { username: 'obsluga', password: 'showcase-credentials' },
+  });
+  owner.setDefaultTimeout(4000);
+  await owner.goto(app.origin + '/staff');
+  const shop = owner.getByLabel('Punkt', { exact: true });
+  await shop.selectOption('warszawa-demo');
+  const pickups = owner.getByRole('group', { name: 'Planowane odbiory' });
+  assert.equal(await pickups.innerText(), 'Planowane odbiory\n1');
+  const schedule = owner.getByRole('region', { name: 'Odbiory i przyjęcia' });
+  const pickup = schedule.getByRole('listitem').filter({ hasText: '15:00' });
+  await pickup.getByText('renter@example.test').waitFor();
+  await pickup.getByText('Rower turystyczny × 1').waitFor();
+  await pickup.getByText('Kask × 1').waitFor();
+  await pickup.getByText('Planowany odbiór').waitFor();
+  assert.ok(await owner.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+
+  await pickup.getByRole('button', { name: 'Szczegóły' }).click();
+  const details = owner.getByRole('dialog');
+  await details.getByText('renter@example.test').waitFor();
+  await details.getByText('+48 500 123 456').waitFor();
+  await details.getByRole('button', { name: 'Zamknij' }).click();
+
+  await shop.selectOption(alternate.body.id);
+  await schedule.getByText('Brak odbiorów i przyjęć.').waitFor();
+  await shop.selectOption('warszawa-demo');
+  await pickup.waitFor();
+  await owner.reload();
+  await pickup.waitFor();
+  assert.equal(await shop.inputValue(), 'warszawa-demo');
+});

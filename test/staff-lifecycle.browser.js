@@ -43,7 +43,7 @@ test('Właściciel z CLI zarządza statusem, resetem hasła i dezaktywacją Prac
   const ownerPage = await ownerContext.newPage();
   ownerPage.setDefaultTimeout(4000);
 
-  await ownerPage.goto(app.origin + '/staff');
+  await ownerPage.goto(app.origin + '/staff?view=operations');
   await ownerPage.getByLabel('Identyfikator wypożyczalni').fill('tatry-bikes');
   await ownerPage.getByLabel('Login', { exact: true }).fill('szef');
   await ownerPage.getByLabel('Hasło', { exact: true }).fill('owner-tatry-secret-12');

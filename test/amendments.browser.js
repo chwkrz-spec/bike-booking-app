@@ -22,7 +22,7 @@ test('Panel pokazuje wybraną kwotę przed zatwierdzeniem i odrzucony zwrot po z
   const page = await browser.newPage({ httpCredentials: { username: 'obsluga', password: 'showcase-credentials' } });
   page.setDefaultTimeout(3000);
   app.advance(57);
-  await page.goto(app.origin + '/staff');
+  await page.goto(app.origin + '/staff?view=operations');
 
   const row = page.getByRole('row').filter({ hasText: booking.bookingId });
   await row.getByText('Zmień skład przy odbiorze', { exact: true }).click();
@@ -62,7 +62,7 @@ test('Panel pozwala uzgodnić i zapisać nowy termin w polskim czasie bez zmiany
     timezoneId: 'America/New_York',
   });
   page.setDefaultTimeout(3000);
-  await page.goto(app.origin + '/staff');
+  await page.goto(app.origin + '/staff?view=operations');
 
   const row = page.getByRole('row').filter({ hasText: booking.bookingId });
   await row.getByText('Zmień termin lub skład', { exact: true }).click();
