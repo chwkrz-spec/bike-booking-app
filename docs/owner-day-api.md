@@ -21,3 +21,10 @@ wyznaczane w strefie `Europe/Warsaw`.
   Amendment). Czasy operacji są zwracane w formacie ISO 8601 w UTC.
 
 `counts` uwzględnia otwarte operacje pod ich bieżącym planowanym terminem.
+
+`attention` zawiera bieżące sprawy wymagające uwagi w wybranym punkcie
+wypożyczalni (Shop), niezależnie od `date`. Wpis typu `overdue-operation`
+ma pola `kind: "overdue-operation"` oraz `operation` w tym samym formacie co
+pozycje `operations`. Wpisy tego typu obejmują spóźnione odbiory i przyjęcia
+wydanego sprzętu w kolejności planowanego terminu. Liczniki dotyczą
+wyłącznie pozycji z `operations`.

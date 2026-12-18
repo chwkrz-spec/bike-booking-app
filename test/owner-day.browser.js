@@ -158,3 +158,58 @@ test('Właściciel wybiera pusty dzień w kalendarzu i wraca do dziś po zmianie
   assert.ok(await calendar.getByRole('button', { name: 'sobota, 30 stycznia 2027' }).isEnabled());
   assert.ok(await owner.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
 });
+
+test('Wczorajsze spóźnione przyjęcie wymaga uwagi do czasu zapisania przyjęcia', async (t) => {
+  const app = await startTestApp(t);
+  const post = (path, body = {}, headers) => app.request(path, { method: 'POST', body, headers });
+  const headers = { Authorization: staffAuthorization };
+  const hold = await post('/api/checkouts', {
+    shopId: 'warszawa-demo', slotId: '2027-01-15T14:00:00.000Z', returnAt: '2027-01-15T15:00:00.000Z',
+    items: [{ itemId: 'rower-turystyczny', quantity: 1 }],
+  });
+  assert.equal(hold.status, 201);
+  const payment = await post('/api/checkouts/' + hold.body.id + '/payment', {
+    email: 'overdue@example.test', phone: '+48 500 123 456', riderHeight: 176, acceptedTerms: true,
+  });
+  assert.equal(payment.status, 200);
+  const paymentId = payment.body.paymentUrl.split('/').at(-1);
+  await post('/api/simulator/payments/' + paymentId + '/pay');
+  const booking = await post('/api/payment-notifications', { paymentId });
+  assert.equal(booking.body.status, 'confirmed');
+  const bookingPath = '/api/staff/shops/warszawa-demo/bookings/' + booking.body.bookingId;
+  app.advance(57);
+  assert.equal((await post(bookingPath + '/pickup', {
+    items: [{ itemId: 'rower-turystyczny', units: ['TOUR-1'] }],
+  }, headers)).status, 200);
+  app.advance(24 * 60);
+
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const owner = await browser.newPage({
+    viewport: { width: 360, height: 800 },
+    httpCredentials: { username: 'obsluga', password: 'showcase-credentials' },
+  });
+  owner.setDefaultTimeout(4000);
+  await owner.goto(app.origin + '/staff');
+  const attention = owner.getByRole('region', { name: 'Wymaga uwagi' });
+  await attention.getByText('Spóźnione przyjęcie').waitFor();
+  const lateReturns = owner.getByRole('group', { name: 'Spóźnione przyjęcia' });
+  assert.equal(await lateReturns.innerText(), 'Spóźnione przyjęcia\n0');
+
+  await owner.getByRole('button', { name: 'Poprzedni dzień' }).click();
+  await owner.locator('time[datetime="2027-01-15"]').waitFor();
+  await attention.getByText('Spóźnione przyjęcie').waitFor();
+  assert.equal(await lateReturns.innerText(), 'Spóźnione przyjęcia\n1');
+  await attention.getByRole('button', { name: 'Szczegóły' }).click();
+  const details = owner.getByRole('dialog', { name: 'Przyjęcie · 16:00' });
+  await details.getByText('Spóźnione przyjęcie').waitFor();
+  await details.getByText('overdue@example.test').waitFor();
+  await details.locator('time[datetime="2027-01-15T15:00:00.000Z"]').waitFor();
+  await details.getByRole('button', { name: 'Zamknij' }).click();
+
+  assert.equal((await post(bookingPath + '/return', {}, headers)).status, 200);
+  await owner.getByRole('button', { name: 'Dzisiaj', exact: true }).click();
+  await attention.getByText('Brak pilnych spraw.').waitFor();
+  await owner.getByRole('button', { name: 'Poprzedni dzień' }).click();
+  await owner.getByRole('region', { name: 'Odbiory i przyjęcia' }).getByText('Przyjęcie potwierdzone').waitFor();
+});
