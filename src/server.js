@@ -79,6 +79,8 @@ const staffPages = new Map([
 const assets = new Map([
   ['/assets/styles.css', ['styles.css', 'text/css']],
   ['/assets/common.js', ['common.js', 'text/javascript']],
+  ['/assets/operator-refund-cases.js', ['operator-refund-cases.js', 'text/javascript']],
+  ['/assets/refund-case-timeline.js', ['refund-case-timeline.js', 'text/javascript']],
   ['/assets/country-codes.js', ['country-codes.js', 'text/javascript']],
   ['/assets/renter-language.js', ['renter-language.js', 'text/javascript']],
   ['/assets/widget.js', ['widget.js', 'text/javascript']],
@@ -98,11 +100,12 @@ const assets = new Map([
   ['/assets/staff-widgets.js', ['staff-widgets.js', 'text/javascript']],
 ]);
 
-async function file(response, name, type = 'text/html', { widgetMode, noIndex } = {}) {
+async function file(response, name, type = 'text/html', { widgetMode, noIndex, operatorPage } = {}) {
   const content = await readFile(new URL('../public/' + name, import.meta.url));
   let policy = "default-src 'self'; object-src 'none'; base-uri 'none'";
   if (widgetMode) policy += "; img-src 'self' https:";
   if (widgetMode && widgetMode !== 'inline') policy += "; frame-ancestors 'none'";
+  if (operatorPage) policy += "; frame-ancestors 'none'; form-action 'none'";
   response.writeHead(200, {
     'Content-Type': type + '; charset=utf-8',
     'Cache-Control': 'no-store',
@@ -160,10 +163,12 @@ export function createApp({
   emailDelivery,
   publicOrigin,
   operatorToken,
+  operatorActor,
   verifyPayment,
   trustProxy = process.env.TRUST_PROXY === '1',
   stripe,
 } = {}) {
+  const refundOperator = typeof operatorActor === 'string' ? operatorActor.trim() : '';
   const loginIpLimiter = createSlidingWindowLimiter({ limit: 5, now });
   const loginAccountLimiter = createSlidingWindowLimiter({ limit: 5, now });
   const checkoutIpLimiter = createSlidingWindowLimiter({ limit: 10, now });
@@ -223,6 +228,16 @@ export function createApp({
         const refundCase = path.match(/^\/api\/operator\/refund-cases\/([\w-]+)$/);
         if (refundCase && method === 'GET') {
           return json(response, 200, booking.refundCases.detail(refundCase[1]));
+        }
+        const refundAction = path.match(/^\/api\/operator\/refund-cases\/([\w-]+)\/(start|close)$/);
+        if (refundAction && method === 'POST') {
+          if (!refundOperator) throw new OperationError(403, 'Skonfiguruj tożsamość operatora w rejestrze spraw.');
+          const input = await staffBody(request);
+          const [, id, action] = refundAction;
+          const result = action === 'start'
+            ? booking.refundCases.startReview(id, refundOperator, now())
+            : booking.refundCases.closeManually(id, refundOperator, now(), input);
+          return json(response, 200, result);
         }
         if (path === '/api/operator/audit-log' && method === 'GET') {
           return json(response, 200, booking.queryAuditLog({
@@ -576,6 +591,9 @@ export function createApp({
         booking.staffCheckout(staffCheckoutPage[1]);
         return await file(response, 'staff-checkout.html', 'text/html', { noIndex: true });
       }
+      if (method === 'GET' && path === '/operator/refund-cases') {
+        return await file(response, 'operator-refund-cases.html', 'text/html', { noIndex: true, operatorPage: true });
+      }
       if (method === 'GET' && path === '/') return await file(response, 'widget.html');
       const paymentSimulatorPage = path.match(/^\/payment-simulator\/([\w-]+)$/);
       if (method === 'GET' && paymentSimulatorPage) {
@@ -629,6 +647,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     emailDelivery,
     publicOrigin,
     operatorToken: process.env.EMAIL_OPERATOR_TOKEN,
+    operatorActor: process.env.EMAIL_OPERATOR_ACTOR,
     requireHttpsOrigin: !allowInsecureLocal,
   });
   server.listen(port, '127.0.0.1', () => {

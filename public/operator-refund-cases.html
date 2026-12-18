@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Rejestr spraw zwrotów środków</title>
+  <link rel="stylesheet" href="/assets/styles.css">
+  <script type="module" src="/assets/operator-refund-cases.js"></script>
+</head>
+<body>
+  <main class="staff-layout">
+    <section class="booking-card">
+      <h1>Rejestr spraw zwrotów środków</h1>
+      <p id="operator-error" class="error" role="alert" hidden></p>
+      <form id="operator-login" autocomplete="off">
+        <label for="operator-token">Token operatora</label>
+        <input id="operator-token" type="password" autocomplete="off" required>
+        <button type="submit">Otwórz rejestr</button>
+      </form>
+      <div id="operator-register" hidden>
+        <button type="button" class="ghost-btn" id="operator-logout">Zamknij rejestr</button>
+        <h2>Sprawy zwrotów środków</h2>
+        <p id="operator-empty" hidden>Brak spraw zwrotów środków.</p>
+        <ul id="operator-cases"></ul>
+      </div>
+    </section>
+    <section id="operator-case" class="booking-card" aria-labelledby="operator-case-title" hidden>
+      <h2 id="operator-case-title" tabindex="-1">Szczegóły sprawy</h2>
+      <div id="operator-case-facts"></div>
+      <h3>Próby zwrotu środków</h3>
+      <ul id="operator-attempts"></ul>
+      <h3>Historia sprawy</h3>
+      <div id="operator-timeline"></div>
+      <button id="operator-start" type="button">Oznacz jako W obsłudze</button>
+      <form id="operator-close" autocomplete="off">
+        <fieldset>
+          <legend>Weryfikacja przed zamknięciem sprawy</legend>
+          <label for="operator-verification">Wynik weryfikacji</label>
+          <select id="operator-verification" required></select>
+          <label for="operator-evidence">Podstawa weryfikacji</label>
+          <textarea id="operator-evidence" maxlength="2000" required></textarea>
+          <label for="operator-reason">Uzasadnienie zamknięcia</label>
+          <textarea id="operator-reason" maxlength="2000" required></textarea>
+          <button type="submit">Zamknij sprawę</button>
+        </fieldset>
+      </form>
+    </section>
+  </main>
+</body>
+</html>

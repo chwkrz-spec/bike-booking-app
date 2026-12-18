@@ -41,3 +41,9 @@ The owner has access to every Shop and controls business-wide settings and payme
 Dostęp do ogólnosystemowego API operatora jest domyślnie wyłączony. Aby go włączyć, ustaw niezależny, silny sekret `EMAIL_OPERATOR_TOKEN` na serwerze i przekazuj go w nagłówku `Authorization: Bearer <sekret>` przez zaufane połączenie. Nie udostępniaj go partnerom ani osobom wynajmującym.
 
 `GET /api/operator/email-attempts` zwraca identyfikator wiadomości, dostawcę i czas pierwszej próby dla nieznanych wyników. Po sprawdzeniu dowodu przyjęcia w panelu właściwego dostawcy wywołaj `POST /api/operator/email-attempts/<identyfikator zakodowany jako część URL>/accept` z JSON-em `{"evidence":"identyfikator dowodu"}`. Bez dowodu pozostaw wynik bez zmian. Zapisany dowód jest przechowywany jako referencja przyjęcia. Przy zmianie dostawcy lub konta już rozpoczęte wiadomości pozostają przypisane do pierwotnej konfiguracji.
+
+### Rejestr spraw zwrotów środków
+
+Operator otwiera `/operator/refund-cases` i podaje `EMAIL_OPERATOR_TOKEN`. Rejestr przechowuje token w pamięci otwartej strony. Przed włączeniem ręcznej obsługi ustaw `EMAIL_OPERATOR_ACTOR` na stały identyfikator osoby, której wydano ten token. Przy przekazaniu obsługi innej osobie zmień razem token i identyfikator. Dotychczasowy dostęp do odczytu pozostaje dostępny z samym tokenem.
+
+Ręczne zamknięcie wymaga potwierdzenia pełnej wypłaty albo udokumentowania braku dalszej należności. Podaj podstawę weryfikacji, np. numer potwierdzenia przelewu, oraz uzasadnienie. Rejestr zapisuje te dane z identyfikatorem operatora i czasem. Kwota bez potwierdzenia w płatnościach oraz status finansowy nadal wynikają z historii płatności. Ewentualna kolejna wypłata korzysta z istniejącej ścieżki płatniczej.
