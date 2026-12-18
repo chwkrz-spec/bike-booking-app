@@ -1,5 +1,5 @@
 import { bindStaffAuth, formatTimeOnly, get, request, showError, warsawDateKey } from './common.js';
-import { equipmentReturnControl, pickupControls } from './staff-equipment.js';
+import { equipmentReturnControl, noShowControl, pickupControls } from './staff-equipment.js';
 import { refundCaseRow } from './refund-case-links.js';
 
 const dateFormat = new Intl.DateTimeFormat('pl-PL', {
@@ -154,6 +154,8 @@ function renderBookingControls(operation, booking, saves, target) {
   if (operation.type === 'pickup') {
     const pickup = pickupControls(booking, saves);
     if (pickup) target.append(pickup);
+    const noShow = noShowControl(booking, saves);
+    if (noShow) target.append(noShow);
   }
   if (operation.type === 'return') {
     const equipmentReturn = equipmentReturnControl(booking, saves, { ownerDay: true });
