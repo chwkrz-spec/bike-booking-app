@@ -59,7 +59,7 @@
 
 .day-counts {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: .75rem;
   margin-bottom: 1.25rem;
 }
@@ -83,9 +83,21 @@
   border-color: #163f34;
 }
 
-#day-schedule > section + section,
 #payments-shop-content > section + section {
   margin-top: 1.25rem;
+}
+
+.day-workspace,
+.day-sidebar {
+  display: grid;
+  align-items: start;
+  gap: 1.25rem;
+}
+
+@media (min-width: 900px) {
+  .day-workspace {
+    grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+  }
 }
 
 .day-operation-list {
@@ -229,4 +241,29 @@
   display: block;
   margin-top: .25rem;
   font-size: 1.5rem;
+}
+
+.shops-grid,
+.shop-metrics {
+  display: grid;
+  gap: 1rem;
+}
+
+.shops-grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 28rem), 1fr));
+  align-items: start;
+}
+
+.shops-grid h2 {
+  overflow-wrap: anywhere;
+}
+
+.shop-metrics {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
+  margin-bottom: 1.25rem;
+}
+
+.shop-metrics strong {
+  display: block;
+  margin-top: .25rem;
 }
