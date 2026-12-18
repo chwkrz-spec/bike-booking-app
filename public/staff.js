@@ -23,6 +23,7 @@ const resetMemberForm = get('reset-member-password');
 const loginForm = get('login-form');
 const boundForms = new WeakSet();
 let owner;
+let assistedPickupDate;
 let members = [];
 let viewingShop = 0;
 
@@ -145,7 +146,7 @@ async function refreshShop() {
   const shopId = shopSelect.value;
   const refunds = get('unfulfilled-refunds');
   refunds.replaceChildren();
-  const loadAssisted = refreshAssistedBooking(shopSelect.value);
+  const loadAssisted = refreshAssistedBooking(shopSelect.value, assistedPickupDate);
   get('shop-admin').hidden = true;
   get('list').hidden = true;
   get('empty').hidden = true;
@@ -272,7 +273,7 @@ function saves(form, callback) {
 saves(renterCopyForm, async () => {
   const shopId = shopSelect.value;
   await request(staffShopPath('renter-copy'), formValues(renterCopyForm));
-  if (shopSelect.value === shopId) await refreshAssistedBooking(shopId);
+  if (shopSelect.value === shopId) await refreshAssistedBooking(shopId, assistedPickupDate);
   return 'Zapisano treści dla klientów.';
 });
 saves(copyShopForm, async () => {
@@ -342,6 +343,8 @@ assignmentForm.elements.assigned.addEventListener('change', () => {
 function clearSession() {
   clearRefundCases();
   owner = false;
+  assistedPickupDate = undefined;
+  refreshAssistedBooking();
   members = [];
   viewingShop++;
   get('session-bar').hidden = true;
@@ -369,6 +372,12 @@ async function initializeSession(session) {
     return;
   }
   owner = session.role === 'owner';
+  assistedPickupDate = owner ? params.get('pickupDate') : null;
+  const dayLink = get('owner-day-link');
+  dayLink.href = '/staff/owner-day';
+  if (/^\d{4}-\d{2}-\d{2}$/.test(assistedPickupDate)) {
+    dayLink.href += '?date=' + assistedPickupDate;
+  }
   get('login-card').hidden = true;
   get('login-error').hidden = true;
   get('session-identity').textContent = session.partnerId + ' · ' + session.username;
@@ -377,6 +386,7 @@ async function initializeSession(session) {
   get('owner-dashboard-link').hidden = get('owner-day-link').hidden = !owner;
   for (const id of ['owner-schedule', 'owner-catalog', 'partner-admin', 'policy-admin', 'member-admin']) get(id).hidden = !owner;
   const shops = await refreshShops(params.get('shop') ?? undefined);
+  if (assistedPickupDate && params.get('shop') === shopSelect.value) get('assisted-title').focus();
   const bookingId = params.get('booking');
   if (bookingId && params.get('shop') === shopSelect.value) get('booking-' + bookingId)?.focus();
   await loadRefundCases(shops);

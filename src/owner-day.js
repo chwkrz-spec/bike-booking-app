@@ -17,6 +17,11 @@ function operationStatus(bookingStatus, performedAt, scheduledAt, now, awaitingP
   return awaitingPickup ? 'unissued' : 'late';
 }
 
+function bySchedule(left, right) {
+  return left.scheduledAt.localeCompare(right.scheduledAt)
+    || left.bookingId.localeCompare(right.bookingId);
+}
+
 export function openOwnerDay({ management, bookingsFor, now }) {
   return function ownerDay(actor, shopId, requestedDate) {
     if (actor.role !== 'owner') throw new OperationError(403, 'Brak uprawnień do panelu właściciela.');
@@ -40,34 +45,40 @@ export function openOwnerDay({ management, bookingsFor, now }) {
     const date = minDate && requestedDate >= minDate && requestedDate <= maxDate ? requestedDate : today;
     const counts = { plannedPickups: 0, plannedReturns: 0, latePickups: 0, lateReturns: 0 };
     const operations = [];
+    const overdueOperations = [];
 
     for (const booking of bookings) {
       const { id, status: bookingStatus, pickupAt, returnAt, pickedUpAt, returnedAt, items, renter } = booking;
       const pickupDate = dateFormat.format(pickupAt);
       const returnDate = dateFormat.format(returnAt);
-      if (date !== pickupDate && date !== returnDate) continue;
-      const history = booking.scheduleHistory();
-      const closedAt = bookingStatus === 'cancelled' || bookingStatus === 'no_show' ? booking.closedAt() : null;
+      let history;
       for (const [type, scheduledDate, scheduledAt, performedAt, awaitingPickup] of [
         ['pickup', pickupDate, pickupAt, pickedUpAt, false],
         ['return', returnDate, returnAt, returnedAt, pickedUpAt === null],
       ]) {
-        if (scheduledDate !== date) continue;
         const status = operationStatus(bookingStatus, performedAt, scheduledAt, time, awaitingPickup);
-        if (status === 'planned' || status === 'late') {
-          counts[status + (type === 'pickup' ? 'Pickups' : 'Returns')]++;
-        }
+        if (scheduledDate !== date && status !== 'late') continue;
+
+        history ??= booking.scheduleHistory() ?? {};
+        const closedAt = status === 'cancelled' || status === 'no_show' ? booking.closedAt() : null;
         const actualAt = performedAt ?? closedAt;
-        operations.push({
+        const operation = {
           bookingId: id, type, status, scheduledAt: new Date(scheduledAt).toISOString(),
           actualAt: actualAt === null ? null : new Date(actualAt).toISOString(),
-          scheduleHistory: history?.[type] ?? [], items, renter,
-        });
+          scheduleHistory: history[type] ?? [], items, renter,
+        };
+        if (status === 'late') overdueOperations.push(operation);
+        if (scheduledDate === date) {
+          operations.push(operation);
+          if (status === 'planned' || status === 'late') {
+            counts[status + (type === 'pickup' ? 'Pickups' : 'Returns')]++;
+          }
+        }
       }
     }
 
-    operations.sort((left, right) => left.scheduledAt.localeCompare(right.scheduledAt)
-      || left.bookingId.localeCompare(right.bookingId));
-    return { date, today, calendar: { minDate, maxDate }, shopId: selectedShop, counts, operations };
+    operations.sort(bySchedule);
+    const attention = overdueOperations.sort(bySchedule).map((operation) => ({ kind: 'overdue-operation', operation }));
+    return { date, today, calendar: { minDate, maxDate }, shopId: selectedShop, counts, operations, attention };
   };
 }

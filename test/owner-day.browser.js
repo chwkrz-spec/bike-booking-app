@@ -158,3 +158,180 @@ test('Właściciel wybiera pusty dzień w kalendarzu i wraca do dziś po zmianie
   assert.ok(await calendar.getByRole('button', { name: 'sobota, 30 stycznia 2027' }).isEnabled());
   assert.ok(await owner.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
 });
+
+test('Wczorajsze spóźnione przyjęcie wymaga uwagi do czasu zapisania przyjęcia', async (t) => {
+  const app = await startTestApp(t);
+  const post = (path, body = {}, headers) => app.request(path, { method: 'POST', body, headers });
+  const headers = { Authorization: staffAuthorization };
+  const hold = await post('/api/checkouts', {
+    shopId: 'warszawa-demo', slotId: '2027-01-15T14:00:00.000Z', returnAt: '2027-01-15T15:00:00.000Z',
+    items: [{ itemId: 'rower-turystyczny', quantity: 1 }],
+  });
+  assert.equal(hold.status, 201);
+  const payment = await post('/api/checkouts/' + hold.body.id + '/payment', {
+    email: 'overdue@example.test', phone: '+48 500 123 456', riderHeight: 176, acceptedTerms: true,
+  });
+  assert.equal(payment.status, 200);
+  const paymentId = payment.body.paymentUrl.split('/').at(-1);
+  await post('/api/simulator/payments/' + paymentId + '/pay');
+  const booking = await post('/api/payment-notifications', { paymentId });
+  assert.equal(booking.body.status, 'confirmed');
+  const bookingPath = '/api/staff/shops/warszawa-demo/bookings/' + booking.body.bookingId;
+  app.advance(57);
+  assert.equal((await post(bookingPath + '/pickup', {
+    items: [{ itemId: 'rower-turystyczny', units: ['TOUR-1'] }],
+  }, headers)).status, 200);
+  app.advance(24 * 60);
+
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const owner = await browser.newPage({
+    viewport: { width: 360, height: 800 },
+    httpCredentials: { username: 'obsluga', password: 'showcase-credentials' },
+  });
+  owner.setDefaultTimeout(4000);
+  await owner.goto(app.origin + '/staff');
+  const attention = owner.getByRole('region', { name: 'Wymaga uwagi' });
+  await attention.getByText('Spóźnione przyjęcie').waitFor();
+  const lateReturns = owner.getByRole('group', { name: 'Spóźnione przyjęcia' });
+  assert.equal(await lateReturns.innerText(), 'Spóźnione przyjęcia\n0');
+
+  await owner.getByRole('button', { name: 'Poprzedni dzień' }).click();
+  await owner.locator('time[datetime="2027-01-15"]').waitFor();
+  await attention.getByText('Spóźnione przyjęcie').waitFor();
+  assert.equal(await lateReturns.innerText(), 'Spóźnione przyjęcia\n1');
+  await attention.getByRole('button', { name: 'Szczegóły' }).click();
+  const details = owner.getByRole('dialog', { name: 'Przyjęcie · 16:00' });
+  await details.getByText('Spóźnione przyjęcie').waitFor();
+  await details.getByText('overdue@example.test').waitFor();
+  await details.locator('time[datetime="2027-01-15T15:00:00.000Z"]').waitFor();
+  await details.getByRole('button', { name: 'Zamknij' }).click();
+
+  assert.equal((await post(bookingPath + '/return', {}, headers)).status, 200);
+  await owner.getByRole('button', { name: 'Dzisiaj', exact: true }).click();
+  await attention.getByText('Brak pilnych spraw.').waitFor();
+  await owner.getByRole('button', { name: 'Poprzedni dzień' }).click();
+  await owner.getByRole('region', { name: 'Odbiory i przyjęcia' }).getByText('Przyjęcie potwierdzone').waitFor();
+});
+
+async function confirmCalendarBooking(post, date) {
+  const hold = await post('/api/checkouts', {
+    shopId: 'warszawa-demo', slotId: date + 'T14:00:00.000Z', returnAt: date + 'T15:00:00.000Z',
+    items: [{ itemId: 'rower-turystyczny', quantity: 1 }],
+  });
+  assert.equal(hold.status, 201);
+  const payment = await post('/api/checkouts/' + hold.body.id + '/payment', {
+    email: 'seed@example.test', phone: '+48 500 123 456', riderHeight: 176, acceptedTerms: true,
+  });
+  const paymentId = payment.body.paymentUrl.split('/').at(-1);
+  await post('/api/simulator/payments/' + paymentId + '/pay');
+  assert.equal((await post('/api/payment-notifications', { paymentId })).body.status, 'confirmed');
+}
+
+test('Właściciel wysyła link z przyszłej daty i widzi odbiór oraz przyjęcie po płatności', async (t) => {
+  const app = await startTestApp(t);
+  const post = (path, body = {}, authenticated = false) => app.request(path, {
+    method: 'POST', body, ...(authenticated && { headers: { Authorization: staffAuthorization } }),
+  });
+  const alternate = await post('/api/staff/shops', { name: 'Drugi punkt' }, true);
+  assert.equal(alternate.status, 201);
+  await confirmCalendarBooking(post, '2027-01-16');
+
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const owner = await browser.newPage({
+    httpCredentials: { username: 'obsluga', password: 'showcase-credentials' },
+    timezoneId: 'America/Los_Angeles',
+  });
+  owner.setDefaultTimeout(5000);
+  await owner.goto(app.origin + '/staff');
+  await owner.getByLabel('Punkt', { exact: true }).selectOption(alternate.body.id);
+  await owner.getByText('Brak odbiorów i przyjęć.').waitFor();
+  await owner.getByLabel('Punkt', { exact: true }).selectOption('warszawa-demo');
+  await owner.getByRole('button', { name: 'Następny dzień' }).click();
+  await owner.locator('#day-date[datetime="2027-01-16"]').waitFor();
+  await owner.getByRole('link', { name: 'Nowa rezerwacja', exact: true }).click();
+
+  const form = owner.getByRole('region', { name: 'Rezerwacja przygotowana przez obsługę' });
+  const date = form.getByLabel('Data odbioru');
+  const pickup = form.getByLabel('Termin odbioru');
+  await form.waitFor();
+  await pickup.locator('option').first().waitFor({ state: 'attached' });
+  assert.equal(await owner.getByLabel('Punkt', { exact: true }).inputValue(), 'warszawa-demo');
+  assert.equal(await date.inputValue(), '2027-01-16');
+  assert.ok((await pickup.locator('option').evaluateAll((options) => options.map(({ value }) => value)))
+    .every((value) => value.startsWith('2027-01-16T')));
+  await date.fill('2027-01-15');
+  await pickup.selectOption('2027-01-15T14:00:00.000Z');
+  await date.fill('2027-01-16');
+  await pickup.selectOption('2027-01-16T12:00:00.000Z');
+  await form.getByLabel('Termin zwrotu').selectOption('2027-01-16T13:00:00.000Z');
+  await form.getByLabel('Rower turystyczny').fill('1');
+  await form.getByLabel('Adres e-mail klienta').fill('owner-day@example.test');
+  await form.getByRole('button', { name: 'Wyślij link do płatności' }).click();
+  const link = form.getByRole('link', { name: 'Otwórz prywatny link' });
+  await link.waitFor();
+  await form.getByLabel('Link do poprawienia').locator('option', { hasText: 'owner-day@example.test' }).waitFor({ state: 'attached' });
+  const checkoutUrl = await link.getAttribute('href');
+
+  await owner.getByRole('link', { name: 'Plan dnia', exact: true }).click();
+  await owner.locator('#day-date[datetime="2027-01-16"]').waitFor();
+  const schedule = owner.getByRole('region', { name: 'Odbiory i przyjęcia' });
+  await schedule.getByText('seed@example.test').first().waitFor();
+  assert.equal(await schedule.getByText('owner-day@example.test').count(), 0);
+
+  const renter = await browser.newPage();
+  renter.setDefaultTimeout(5000);
+  await renter.goto(app.origin + checkoutUrl);
+  await renter.getByLabel('Wzrost 1. uczestnika').fill('178');
+  await renter.getByLabel('Akceptuję warunki najmu').check();
+  await renter.getByRole('button', { name: 'Zapłać', exact: true }).click();
+  await renter.getByRole('button', { name: 'Zasymuluj płatność' }).click();
+  await renter.getByRole('link', { name: 'Wróć do rezerwacji' }).click();
+  await renter.getByText('Rezerwacja potwierdzona.').waitFor();
+
+  await owner.reload();
+  const operations = schedule.getByRole('listitem').filter({ hasText: 'owner-day@example.test' });
+  await operations.getByText('Planowany odbiór').waitFor();
+  await operations.getByText('Planowane przyjęcie').waitFor();
+});
+
+test('Historyczny Plan dnia proponuje najbliższy termin, a zamknięty dzień pozwala zmienić datę', async (t) => {
+  const app = await startTestApp(t);
+  const post = (path, body = {}, authenticated = false) => app.request(path, {
+    method: 'POST', body, ...(authenticated && { headers: { Authorization: staffAuthorization } }),
+  });
+  const settings = '/api/staff/shops/warszawa-demo/settings';
+  assert.equal((await post(settings, { bookingHorizonMinutes: 10_080 }, true)).status, 200);
+  await confirmCalendarBooking(post, '2027-01-16');
+  await confirmCalendarBooking(post, '2027-01-18');
+  assert.equal((await post(settings, { holidayHours: { '2027-01-17': [], '2027-01-18': [] } }, true)).status, 200);
+  app.advance(2 * 24 * 60);
+
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const owner = await browser.newPage({
+    httpCredentials: { username: 'obsluga', password: 'showcase-credentials' },
+  });
+  owner.setDefaultTimeout(5000);
+  await owner.goto(app.origin + '/staff');
+  await owner.getByRole('button', { name: 'Poprzedni dzień' }).click();
+  await owner.locator('#day-date[datetime="2027-01-16"]').waitFor();
+  await owner.getByRole('link', { name: 'Nowa rezerwacja', exact: true }).click();
+
+  const form = owner.getByRole('region', { name: 'Rezerwacja przygotowana przez obsługę' });
+  const date = form.getByLabel('Data odbioru');
+  const pickup = form.getByLabel('Termin odbioru');
+  await pickup.locator('option').first().waitFor({ state: 'attached' });
+  assert.equal(await date.inputValue(), '2027-01-19');
+
+  await owner.getByRole('link', { name: 'Plan dnia', exact: true }).click();
+  await owner.getByRole('button', { name: 'Następny dzień' }).click();
+  await owner.locator('#day-date[datetime="2027-01-18"]').waitFor();
+  await owner.getByRole('link', { name: 'Nowa rezerwacja', exact: true }).click();
+  await form.getByText('Brak dostępnych terminów w tym dniu. Wybierz inną datę.').waitFor();
+  assert.equal(await date.inputValue(), '2027-01-18');
+  await date.fill('2027-01-19');
+  await pickup.selectOption('2027-01-19T10:00:00.000Z');
+  await form.getByLabel('Termin zwrotu').selectOption('2027-01-19T11:00:00.000Z');
+});

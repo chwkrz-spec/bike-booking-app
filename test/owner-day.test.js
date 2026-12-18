@@ -163,3 +163,42 @@ test('Plan dnia zachowuje poprzedni termin w historii i datuje wykonanie pod pla
   ]);
   assert.deepEqual((await load('2027-01-18')).operations, []);
 });
+
+test('Bieżące zaległości punktu są niezależne od daty kalendarza i znikają po rozwiązaniu', async (t) => {
+  const app = await startTestApp(t);
+  const post = (path, body = {}) => app.request(path, { method: 'POST', body, headers: owner });
+  const load = async (url = path) => {
+    const response = await app.request(url, { headers: owner });
+    assert.equal(response.status, 200);
+    return response.body;
+  };
+  const alternate = await post('/api/staff/shops', { name: 'Drugi punkt' });
+  assert.equal(alternate.status, 201);
+  const issued = await book(app, '2027-01-15T14:00:00.000Z', '2027-01-15T15:00:00.000Z');
+  const missed = await book(app, '2027-01-15T15:30:00.000Z', '2027-01-15T16:00:00.000Z');
+  app.advance(57);
+  assert.equal((await post(shop + '/bookings/' + issued + '/pickup', {
+    items: [{ itemId: bike, units: ['TOUR-1'] }],
+  })).status, 200);
+  app.advance(24 * 60);
+
+  const today = await load();
+  const yesterday = await load(path + '&date=2027-01-15');
+  assert.equal(today.date, '2027-01-16');
+  assert.deepEqual(today.operations, []);
+  assert.deepEqual(today.counts, { plannedPickups: 0, plannedReturns: 0, latePickups: 0, lateReturns: 0 });
+  assert.deepEqual(today.attention.map(({ kind, operation }) => [kind, operation.bookingId, operation.type]), [
+    ['overdue-operation', issued, 'return'],
+    ['overdue-operation', missed, 'pickup'],
+  ]);
+  assert.deepEqual(today.attention, yesterday.attention);
+  assert.deepEqual(today.attention[0].operation, yesterday.operations.find(
+    ({ bookingId, type }) => bookingId === issued && type === 'return',
+  ));
+  assert.deepEqual((await load('/api/staff/owner-day?shopId=' + alternate.body.id)).attention, []);
+
+  assert.equal((await post(shop + '/bookings/' + issued + '/return')).status, 200);
+  assert.deepEqual((await load()).attention.map(({ operation }) => operation.bookingId), [missed]);
+  assert.equal((await post(shop + '/bookings/' + missed + '/no-show')).status, 200);
+  assert.deepEqual((await load()).attention, []);
+});
