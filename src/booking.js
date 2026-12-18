@@ -807,17 +807,22 @@ export function openBooking({
 
   const ownerDay = openOwnerDay({
     management, activeRefundCasesFor, now,
-    bookingsFor: (shopId) => listBookings.all(shopId).map((saved) => {
-      const row = amendedBooking(saved);
-      return {
-        id: row.booking_id, status: row.status, pickupAt: row.pickup_at, returnAt: row.return_at,
-        pickedUpAt: row.assigned_at, returnedAt: row.returned_at,
-        closedAt: () => cancellations.recordedAt(row.booking_id),
-        scheduleHistory: () => row.amendment_revision ? amendments.scheduleHistory(saved) : null,
-        renter: { email: row.email || null, phone: row.phone || null },
-        items: allocatedItems(row).map(({ kind, name, quantity }) => ({ kind, name, quantity })),
-      };
-    }),
+    bookingsFor: (shopId, time) => {
+      let stock;
+      return listBookings.all(shopId).map((saved) => {
+        const row = amendedBooking(saved);
+        const atRiskItems = row.status === 'confirmed' && row.pickup_at > time && !row.assigned_items
+          ? riskItems(row, time, stock ??= confirmedStock(shopId, time)) : [];
+        return {
+          id: row.booking_id, status: row.status, pickupAt: row.pickup_at, returnAt: row.return_at,
+          pickedUpAt: row.assigned_at, returnedAt: row.returned_at, atRiskItems,
+          closedAt: () => cancellations.recordedAt(row.booking_id),
+          scheduleHistory: () => row.amendment_revision ? amendments.scheduleHistory(saved) : null,
+          renter: { email: row.email || null, phone: row.phone || null },
+          items: allocatedItems(row).map(({ kind, name, quantity }) => ({ kind, name, quantity })),
+        };
+      });
+    },
   });
 
   function startPaymentForCheckout(id, input) {

@@ -33,7 +33,7 @@ export function openOwnerDay({ management, bookingsFor, activeRefundCasesFor, no
       throw new OperationError(400, 'Podaj prawidłową datę.');
     }
 
-    const bookings = selectedShop === null ? [] : bookingsFor(selectedShop);
+    const bookings = selectedShop === null ? [] : bookingsFor(selectedShop, time);
     let firstPickup = Infinity;
     let lastReturn = -Infinity;
     for (const { pickupAt, returnAt } of bookings) {
@@ -46,9 +46,10 @@ export function openOwnerDay({ management, bookingsFor, activeRefundCasesFor, no
     const counts = { plannedPickups: 0, plannedReturns: 0, latePickups: 0, lateReturns: 0 };
     const operations = [];
     const overdueOperations = [];
+    const atRiskBookings = [];
 
     for (const booking of bookings) {
-      const { id, status: bookingStatus, pickupAt, returnAt, pickedUpAt, returnedAt, items, renter } = booking;
+      const { id, status: bookingStatus, pickupAt, returnAt, pickedUpAt, returnedAt, items, renter, atRiskItems } = booking;
       const pickupDate = dateFormat.format(pickupAt);
       const returnDate = dateFormat.format(returnAt);
       let history;
@@ -57,7 +58,8 @@ export function openOwnerDay({ management, bookingsFor, activeRefundCasesFor, no
         ['return', returnDate, returnAt, returnedAt, pickedUpAt === null],
       ]) {
         const status = operationStatus(bookingStatus, performedAt, scheduledAt, time, awaitingPickup);
-        if (scheduledDate !== date && status !== 'late') continue;
+        const isAtRisk = type === 'pickup' && atRiskItems.length > 0;
+        if (scheduledDate !== date && status !== 'late' && !isAtRisk) continue;
 
         history ??= booking.scheduleHistory() ?? {};
         const closedAt = status === 'cancelled' || status === 'no_show' ? booking.closedAt() : null;
@@ -68,6 +70,7 @@ export function openOwnerDay({ management, bookingsFor, activeRefundCasesFor, no
           scheduleHistory: history[type] ?? [], items, renter,
         };
         if (status === 'late') overdueOperations.push(operation);
+        if (isAtRisk) atRiskBookings.push({ kind: 'at-risk-booking', operation, atRiskItems });
         if (scheduledDate === date) {
           operations.push(operation);
           if (status === 'planned' || status === 'late') {
@@ -79,6 +82,7 @@ export function openOwnerDay({ management, bookingsFor, activeRefundCasesFor, no
 
     operations.sort(bySchedule);
     const attention = overdueOperations.sort(bySchedule).map((operation) => ({ kind: 'overdue-operation', operation }));
+    attention.push(...atRiskBookings.sort((left, right) => bySchedule(left.operation, right.operation)));
     if (selectedShop !== null) {
       for (const refundCase of activeRefundCasesFor(selectedShop)) attention.push({ kind: 'refund-case', refundCase });
     }
