@@ -176,7 +176,7 @@ export function openBooking({
     ? resumes.armExpiry(key.slice('checkout-resume/'.length), time) : null });
   const auditLog = openAuditLog(db, { now });
   const management = openShopManagement(db, { staffPassword, demoOwners, transaction, now, auditLog });
-  const refunds = openRefunds(db);
+  const refunds = openRefunds(db, transaction);
   const amendments = openBookingAmendments(db, refunds);
   const payments = openPayments(db, refunds, stripe, now, transaction, reconcilePayment, (refund, time) => {
     cancellations.coverFailedRefund(refund, time);
