@@ -217,3 +217,15 @@
 #day-details-timing dd {
   margin-inline-start: 0;
 }
+
+.payments-totals {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1.25rem 3rem;
+}
+
+.payments-totals strong {
+  display: block;
+  margin-top: .25rem;
+  font-size: 1.5rem;
+}

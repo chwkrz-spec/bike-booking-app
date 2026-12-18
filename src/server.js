@@ -74,6 +74,7 @@ const staffPages = new Map([
   ['/staff', 'staff.html'],
   ['/staff/owner-day', 'owner-day.html'],
   ['/staff/owner-staff', 'staff.html'],
+  ['/staff/owner-payments', 'owner-payments.html'],
   ['/staff/owner-dashboard', 'owner-dashboard.html'],
 ]);
 
@@ -90,6 +91,7 @@ const assets = new Map([
   ['/assets/payment.js', ['payment.js', 'text/javascript']],
   ['/assets/booking.js', ['booking.js', 'text/javascript']],
   ['/assets/owner-day.js', ['owner-day.js', 'text/javascript']],
+  ['/assets/owner-payments.js', ['owner-payments.js', 'text/javascript']],
   ['/assets/owner-day.css', ['owner-day.css', 'text/css']],
   ['/assets/staff.js', ['staff.js', 'text/javascript']],
   ['/assets/staff-refund-cases.js', ['staff-refund-cases.js', 'text/javascript']],
@@ -342,6 +344,9 @@ export function createApp({
         }
         if (path === '/api/staff/owner-day' && method === 'GET') {
           return json(response, 200, booking.ownerDay(actor, url.searchParams.get('shopId'), url.searchParams.get('date')));
+        }
+        if (path === '/api/staff/owner-payments' && method === 'GET') {
+          return json(response, 200, booking.ownerPayments(actor, url.searchParams.get('shopId')));
         }
         if (path === '/api/staff/owner-dashboard' && method === 'GET') {
           return json(response, 200, booking.ownerDashboard(actor, Object.fromEntries(url.searchParams)));

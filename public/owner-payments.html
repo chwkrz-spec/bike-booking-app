@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Płatności online</title>
+  <link rel="stylesheet" href="/assets/styles.css">
+  <link rel="stylesheet" href="/assets/owner-day.css">
+  <script type="module" src="/assets/owner-payments.js"></script>
+</head>
+<body class="owner-day">
+  <main class="day-layout">
+    <section class="booking-card" id="login-card" aria-labelledby="login-title" hidden>
+      <h1 id="login-title">Logowanie do panelu</h1>
+      <p id="login-error" class="error" role="alert" hidden></p>
+      <form id="login-form">
+        <label for="login-partner">Identyfikator wypożyczalni</label>
+        <input id="login-partner" name="partnerId" required maxlength="50" autocomplete="organization">
+        <label for="login-username">Login</label>
+        <input id="login-username" name="username" required maxlength="50" autocomplete="username">
+        <label for="login-password">Hasło</label>
+        <input id="login-password" name="password" type="password" required maxlength="128" autocomplete="current-password">
+        <button type="submit">Zaloguj</button>
+      </form>
+    </section>
+    <div id="payments-view" hidden>
+      <header class="day-header">
+        <nav aria-label="Menu właściciela">
+          <a href="/staff/owner-day">Plan dnia</a>
+          <a href="/staff/owner-payments" aria-current="page">Płatności</a>
+          <a href="/staff/owner-dashboard">Wyniki Partnera</a>
+          <a href="/staff?view=operations">Rezerwacje punktu</a>
+        </nav>
+        <div class="session-bar">
+          <span id="session-identity"></span>
+          <button id="logout-button" type="button" class="ghost-btn">Wyloguj</button>
+        </div>
+      </header>
+      <div class="day-heading">
+        <h1>Płatności online</h1>
+        <div id="payments-shop-control" hidden>
+          <label for="payments-shop">Punkt</label>
+          <select id="payments-shop"></select>
+        </div>
+      </div>
+      <p id="payments-no-shops" hidden>Brak punktów wypożyczalni.</p>
+      <div id="payments-shop-content" hidden>
+        <section id="payments-summary" class="day-card" aria-labelledby="payments-summary-title" aria-live="polite">
+          <h2 id="payments-summary-title">Ostatnie 7 dni</h2>
+          <p><time id="payments-from"></time> – <time id="payments-to"></time></p>
+          <div class="payments-totals">
+            <div role="group" aria-labelledby="payments-collected-label">
+              <span id="payments-collected-label">Pobrane przedpłaty</span>
+              <strong id="payments-collected"></strong>
+            </div>
+            <div role="group" aria-labelledby="payments-refunded-label">
+              <span id="payments-refunded-label">Zrealizowane zwroty</span>
+              <strong id="payments-refunded"></strong>
+            </div>
+          </div>
+        </section>
+      </div>
+    </div>
+    <p id="error" class="error" role="alert" hidden></p>
+  </main>
+</body>
+</html>
