@@ -304,7 +304,8 @@ export function createApp({
             }
             return await file(response, staffPages.get(path));
           }
-          if (path === '/staff' && actor.role === 'owner' && url.searchParams.get('view') !== 'operations') {
+          if (path === '/staff' && actor.role === 'owner' && url.searchParams.get('view') !== 'operations'
+            && !url.searchParams.get('refundCase')) {
             response.writeHead(302, { Location: '/staff/owner-day', 'Cache-Control': 'no-store' });
             return response.end();
           }

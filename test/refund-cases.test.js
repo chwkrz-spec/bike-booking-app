@@ -23,7 +23,7 @@ test('Odczyt sprawy zwrotu zależy od wypożyczalni i przypisania do punktu', as
   assert.equal(ownerDetail.status, 200);
   const { status, financialStatus, attempts, ...summary } = ownerDetail.body;
   assert.deepEqual({ ...summary, status }, ownerList.body[0]);
-  assert.deepEqual(summary, { id, bookingId, shopId, paymentId, amount, partnerId: 'demo', openedAt });
+  assert.deepEqual(summary, { id, bookingId, shopId, paymentId, amount, remainingAmount: amount, partnerId: 'demo', openedAt });
   assert.equal(status, 'open');
   assert.equal(financialStatus, 'failed');
   assert.deepEqual(attempts.map(({ amount, status }) => ({ amount, status })), [{ amount, status: 'failed' }]);
@@ -49,6 +49,13 @@ test('Odczyt sprawy zwrotu zależy od wypożyczalni i przypisania do punktu', as
   await assign(shopId, true);
   assert.deepEqual(await read(registry, worker), ownerList);
   assert.deepEqual(await read(path, worker), ownerDetail);
+  const cancelled = await post(app, `/api/staff/bookings/${bookingId}/cancel`, {}, owner);
+  assert.equal(cancelled.status, 200);
+  const afterCancellation = await read(path, worker);
+  assert.equal(afterCancellation.status, 200);
+  assert.equal(afterCancellation.body.status, 'closed');
+  assert.equal(afterCancellation.body.financialStatus, 'completed');
+  assert.equal(afterCancellation.body.remainingAmount, 0);
   await assign(shopId, false);
   assert.deepEqual(await read(path, worker), missing);
 });
