@@ -1360,6 +1360,15 @@ export function openBooking({
     staffRefundCase(actor, caseId) {
       return refunds.cases.detail(caseId, management.shops(actor).map(({ id }) => id));
     },
+    staffPendingRefunds(actor) {
+      return refunds.cases.listPending(management.shops(actor).map(({ id }) => id));
+    },
+    updateStaffRefundCase(actor, caseId, action, message) {
+      const shopIds = management.shops(actor).map(({ id }) => id);
+      return action === 'report'
+        ? refunds.cases.report(caseId, shopIds, actor.username, now(), message)
+        : refunds.cases.addNote(caseId, shopIds, actor.username, now(), message);
+    },
     unfulfilledRefunds(actor, shopId) {
       management.accessible(actor, shopId);
       return db.prepare(`SELECT p.id FROM payments p JOIN checkouts c ON c.id=p.checkout_id

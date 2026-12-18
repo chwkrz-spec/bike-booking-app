@@ -353,6 +353,14 @@ export function createApp({
         if (path === '/api/staff/refund-cases' && method === 'GET') {
           return json(response, 200, booking.staffRefundCases(actor));
         }
+        if (path === '/api/staff/refund-cases/pending' && method === 'GET') {
+          return json(response, 200, booking.staffPendingRefunds(actor));
+        }
+        const staffRefundAction = path.match(/^\/api\/staff\/refund-cases\/([\w-]+)\/(report|notes)$/);
+        if (staffRefundAction && method === 'POST') {
+          const { message } = await staffBody(request);
+          return json(response, 200, booking.updateStaffRefundCase(actor, staffRefundAction[1], staffRefundAction[2], message));
+        }
         const staffRefundCase = path.match(/^\/api\/staff\/refund-cases\/([\w-]+)$/);
         if (staffRefundCase && method === 'GET') {
           return json(response, 200, booking.staffRefundCase(actor, staffRefundCase[1]));

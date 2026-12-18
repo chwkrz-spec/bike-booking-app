@@ -5,7 +5,7 @@ export const owner = { Authorization: staffAuthorization };
 export const registry = '/api/staff/refund-cases';
 export const post = (app, path, body = {}, headers) => app.request(path, { method: 'POST', body, headers });
 
-export async function failedBookingRefund(t, options = {}) {
+export async function pendingBookingRefund(t, options = {}) {
   const date = '2027-01-15T13:03:00.000Z';
   const app = await startTestApp(t, { ...options, date, allowSimulatedRefunds: true });
   const { body: offer } = await app.request('/api/offer');
@@ -36,7 +36,13 @@ export async function failedBookingRefund(t, options = {}) {
   }, owner);
   assert.equal(approval.status, 200);
   const { id } = approval.body.refund;
+  return { app, id, bookingId, shopId, paymentId, amount, openedAt: slotId };
+}
+
+export async function failedBookingRefund(t, options = {}) {
+  const scenario = await pendingBookingRefund(t, options);
+  const { app, id } = scenario;
   const failed = await post(app, `/api/simulator/refunds/${id}`, { status: 'failed' });
   assert.equal(failed.body.status, 'failed');
-  return { app, id, bookingId, shopId, paymentId, amount, openedAt: slotId };
+  return scenario;
 }
