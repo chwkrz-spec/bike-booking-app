@@ -118,6 +118,20 @@ export function openBookingAmendments(db, refunds) {
     history(booking) {
       return list.all(booking.booking_id).map((row) => describe(row, booking.payment_id));
     },
+    scheduleHistory(booking) {
+      let pickup = new Date(booking.pickup_at).toISOString();
+      let intake = new Date(booking.return_at).toISOString();
+      const history = { pickup: [], return: [] };
+      for (const row of list.all(booking.booking_id)) {
+        const { pickupAt, returnAt } = JSON.parse(row.details);
+        const approvedAt = new Date(row.approved_at).toISOString();
+        if (pickup !== pickupAt) history.pickup.push({ previousScheduledAt: pickup, scheduledAt: pickupAt, approvedAt });
+        if (intake !== returnAt) history.return.push({ previousScheduledAt: intake, scheduledAt: returnAt, approvedAt });
+        pickup = pickupAt;
+        intake = returnAt;
+      }
+      return history;
+    },
     replay(booking, actor, revision, input) {
       if (!Number.isSafeInteger(revision)) return undefined;
       const previous = find.get(booking.booking_id, revision);

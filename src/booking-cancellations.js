@@ -185,6 +185,9 @@ export function openBookingCancellations(db, {
       if (booking.shop_id !== shopId) throw new OperationError(404, 'Nie znaleziono rezerwacji.');
       return cancel(booking, now(), 'no-show', { actor });
     },
+    recordedAt(bookingId) {
+      return readCancellation.get(bookingId)?.cancelled_at ?? null;
+    },
     staffSummary(actor, booking, time) {
       const { canRefund } = management.accessible(actor, booking.shop_id);
       const canCancel = canRefund && canCancelBooking(booking);
