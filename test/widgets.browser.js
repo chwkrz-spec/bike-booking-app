@@ -18,7 +18,7 @@ test('Panel udostępnia formularz hostowany, inline i popup ze wspólnym brandin
     permissions: ['clipboard-read', 'clipboard-write'],
   });
   owner.setDefaultTimeout(6000);
-  await owner.goto(app.origin + '/staff');
+  await owner.goto(app.origin + '/staff?view=operations');
   const branding = owner.getByRole('form', { name: 'Wygląd widżetów' });
   await branding.getByLabel('Adres HTTPS logo').fill(logo);
   await branding.getByLabel('Kolor akcentu').fill('#174165');

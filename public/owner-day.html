@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Plan dnia</title>
+  <link rel="stylesheet" href="/assets/styles.css">
+  <link rel="stylesheet" href="/assets/owner-day.css">
+  <script type="module" src="/assets/owner-day.js"></script>
+</head>
+<body class="owner-day">
+  <main class="day-layout">
+    <section class="booking-card" id="login-card" aria-labelledby="login-title" hidden>
+      <h1 id="login-title">Logowanie do panelu</h1>
+      <p id="login-error" class="error" role="alert" hidden></p>
+      <form id="login-form">
+        <label for="login-partner">Identyfikator wypożyczalni</label>
+        <input id="login-partner" name="partnerId" required maxlength="50" autocomplete="organization">
+        <label for="login-username">Login</label>
+        <input id="login-username" name="username" required maxlength="50" autocomplete="username">
+        <label for="login-password">Hasło</label>
+        <input id="login-password" name="password" type="password" required maxlength="128" autocomplete="current-password">
+        <button type="submit">Zaloguj</button>
+      </form>
+    </section>
+    <div id="day-plan" hidden>
+      <header class="day-header">
+        <nav aria-label="Menu właściciela">
+          <a href="/staff/owner-day" aria-current="page">Plan dnia</a>
+          <a href="/staff/owner-dashboard">Wyniki Partnera</a>
+          <a href="/staff?view=operations">Rezerwacje punktu</a>
+        </nav>
+        <div class="session-bar">
+          <span id="session-identity"></span>
+          <button id="logout-button" type="button" class="ghost-btn">Wyloguj</button>
+        </div>
+      </header>
+      <div class="day-heading">
+        <div>
+          <h1>Plan dnia</h1>
+          <p><time id="day-date"></time></p>
+        </div>
+        <div id="day-shop-control" hidden>
+          <label for="day-shop">Punkt</label>
+          <select id="day-shop"></select>
+        </div>
+      </div>
+      <p id="day-no-shops" hidden>Brak punktów wypożyczalni.</p>
+      <div id="day-schedule" hidden>
+        <div class="day-counts">
+          <div class="day-card" role="group" aria-labelledby="planned-pickups-label">
+            <span id="planned-pickups-label">Planowane odbiory</span><strong id="planned-pickups"></strong>
+          </div>
+          <div class="day-card" role="group" aria-labelledby="planned-returns-label">
+            <span id="planned-returns-label">Planowane przyjęcia</span><strong id="planned-returns"></strong>
+          </div>
+          <div class="day-card day-count-late" role="group" aria-labelledby="late-pickups-label">
+            <span id="late-pickups-label">Spóźnione odbiory</span><strong id="late-pickups"></strong>
+          </div>
+          <div class="day-card day-count-late" role="group" aria-labelledby="late-returns-label">
+            <span id="late-returns-label">Spóźnione przyjęcia</span><strong id="late-returns"></strong>
+          </div>
+        </div>
+        <section class="day-card" aria-labelledby="operations-title">
+          <h2 id="operations-title">Odbiory i przyjęcia</h2>
+          <p id="day-empty" hidden>Brak odbiorów i przyjęć.</p>
+          <ul id="day-operations"></ul>
+        </section>
+      </div>
+      <dialog id="day-details" aria-labelledby="day-details-title">
+        <h2 id="day-details-title"></h2>
+        <p id="day-details-status"></p>
+        <dl id="day-details-contact"></dl>
+        <form method="dialog">
+          <button type="submit">Zamknij</button>
+        </form>
+      </dialog>
+    </div>
+    <p id="error" class="error" role="alert" hidden></p>
+  </main>
+</body>
+</html>
