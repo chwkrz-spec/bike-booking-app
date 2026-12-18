@@ -355,7 +355,8 @@ function clearSession() {
 }
 
 async function initializeSession(session) {
-  if (session.role === 'owner' && new URLSearchParams(location.search).get('view') !== 'operations') {
+  const params = new URLSearchParams(window.location.search);
+  if (session.role === 'owner' && params.get('view') !== 'operations' && !params.get('refundCase')) {
     location.replace('/staff/owner-day');
     return;
   }
@@ -367,7 +368,6 @@ async function initializeSession(session) {
   get('bookings-card').hidden = false;
   get('owner-dashboard-link').hidden = get('owner-day-link').hidden = !owner;
   for (const id of ['owner-schedule', 'owner-catalog', 'partner-admin', 'policy-admin', 'member-admin']) get(id).hidden = !owner;
-  const params = new URLSearchParams(window.location.search);
   const shops = await refreshShops(params.get('shop') ?? undefined);
   const bookingId = params.get('booking');
   if (bookingId && params.get('shop') === shopSelect.value) get('booking-' + bookingId)?.focus();
