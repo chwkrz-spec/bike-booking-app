@@ -299,8 +299,10 @@ async function refreshDay(dateToLoad = selectedDate, { keepDetails = false } = {
   const params = new URLSearchParams(shop.value ? { shopId: shop.value } : {});
   if (dateToLoad) params.set('date', dateToLoad);
   const schedule = get('day-schedule');
+  const settingsLinks = document.querySelectorAll('[data-shop-settings]');
   if (!keepDetails) {
     schedule.hidden = true;
+    for (const link of settingsLinks) link.hidden = true;
     if (details.open) details.close();
   }
   get('error').hidden = true;
@@ -318,6 +320,15 @@ async function refreshDay(dateToLoad = selectedDate, { keepDetails = false } = {
     get('day-navigation').hidden = shopId === null;
     previousDay.disabled = adjacentDay(-1) === null;
     nextDay.disabled = adjacentDay(1) === null;
+    for (const link of settingsLinks) {
+      if (shopId === null && link.dataset.shopSettings !== 'overview') continue;
+      const settingsParams = new URLSearchParams({
+        view: 'operations', settings: link.dataset.shopSettings, returnTo: 'day', date,
+      });
+      if (shopId !== null) settingsParams.set('shop', shopId);
+      link.href = '/staff?' + settingsParams;
+      link.hidden = false;
+    }
     const memberParams = new URLSearchParams({ date });
     if (shopId !== null) memberParams.set('shop', shopId);
     get('day-members-link').href = '/staff/owner-staff?' + memberParams;
@@ -358,9 +369,9 @@ async function initializeSession(session) {
   try {
     const shops = await request('/api/staff/shops');
     if (current !== requestNumber) return;
-    shop.replaceChildren(...shops.map(({ name, id }) => new Option(name, id)));
     const params = new URLSearchParams(location.search);
     const requestedShop = params.get('shop');
+    shop.replaceChildren(...shops.map(({ name, id }) => new Option(name, id)));
     if (shops.some(({ id }) => id === requestedShop)) {
       shop.value = requestedShop;
     } else {
