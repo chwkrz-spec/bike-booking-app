@@ -198,6 +198,8 @@ async function refreshDay(dateToLoad = selectedDate) {
   if (dateToLoad) params.set('date', dateToLoad);
   const schedule = get('day-schedule');
   schedule.hidden = true;
+  const settingsLinks = document.querySelectorAll('[data-shop-settings]');
+  for (const link of settingsLinks) link.hidden = true;
   get('error').hidden = true;
   if (details.open) details.close();
   try {
@@ -213,6 +215,15 @@ async function refreshDay(dateToLoad = selectedDate) {
     get('day-navigation').hidden = shopId === null;
     previousDay.disabled = adjacentDay(-1) === null;
     nextDay.disabled = adjacentDay(1) === null;
+    for (const link of settingsLinks) {
+      if (shopId === null && link.dataset.shopSettings !== 'overview') continue;
+      const settingsParams = new URLSearchParams({
+        view: 'operations', settings: link.dataset.shopSettings, returnTo: 'day', date,
+      });
+      if (shopId !== null) settingsParams.set('shop', shopId);
+      link.href = '/staff?' + settingsParams;
+      link.hidden = false;
+    }
     if (shopId === null) return;
     const bookingParams = new URLSearchParams({
       view: 'operations', shop: shopId, pickupDate: date < today ? 'next' : date,
@@ -249,15 +260,21 @@ async function initializeSession(session) {
   try {
     const shops = await request('/api/staff/shops');
     if (current !== requestNumber) return;
+    const params = new URLSearchParams(location.search);
+    const requestedShop = params.get('shop');
     shop.replaceChildren(...shops.map(({ name, id }) => new Option(name, id)));
-    try {
-      const rememberedShop = localStorage.getItem(shopStorageKey);
-      if (shops.some(({ id }) => id === rememberedShop)) shop.value = rememberedShop;
-    } catch {
-      // Keep the first accessible shop when browser storage is disabled.
+    if (shops.some(({ id }) => id === requestedShop)) {
+      shop.value = requestedShop;
+    } else {
+      try {
+        const rememberedShop = localStorage.getItem(shopStorageKey);
+        if (shops.some(({ id }) => id === rememberedShop)) shop.value = rememberedShop;
+      } catch {
+        // Keep the first accessible shop when browser storage is disabled.
+      }
     }
     get('day-shop-control').hidden = shops.length === 0;
-    await refreshDay(new URLSearchParams(location.search).get('date') ?? undefined);
+    await refreshDay(params.get('date') ?? undefined);
   } catch (error) {
     if (current === requestNumber) showError(error);
   }

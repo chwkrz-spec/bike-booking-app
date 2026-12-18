@@ -44,6 +44,7 @@ a { color: var(--accent); }
 .staff-layout form button { margin-top: 1rem; }
 .staff-layout fieldset { border: 1px solid #dce5dd; border-radius: 0.5rem; margin: 1rem 0; padding: 0.75rem; }
 .staff-layout #staff-shop { margin-bottom: 0.75rem; }
+#owner-settings-links { display: flex; flex-wrap: wrap; gap: .5rem 1rem; margin-block: .75rem; }
 #opening-hours { display: grid; grid-template-columns: minmax(7rem, auto) minmax(0, 1fr); gap: 0.5rem; align-items: center; }
 #opening-hours label { margin: 0; }
 .booking-card, .seller-card { background: #fff; border: 1px solid #dce5dd; border-radius: 1.15rem; padding: clamp(1.1rem, 2.8vw, 1.65rem); }

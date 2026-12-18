@@ -22,6 +22,34 @@ const assignmentForm = get('assignment');
 const resetMemberForm = get('reset-member-password');
 const loginForm = get('login-form');
 const boundForms = new WeakSet();
+const settingsTargets = new Map([
+  ['overview', 'shop-settings-title'],
+  ['hours', 'opening-hours-settings'],
+  ['stock', 'online-stock-settings'],
+  ['rules', 'minimum-notice'],
+  ['pricing', 'owner-catalog'],
+  ['exceptions', 'holiday-hours'],
+  ['widgets', 'widget-branding-heading'],
+  ['policy', 'policy-admin'],
+  ['partner', 'partner-title'],
+  ['copy', 'copy-shop-configuration'],
+  ['renter-copy', 'shop-renter-copy'],
+  ['staff', 'member-admin'],
+]);
+const settingsNav = get('owner-settings-links');
+
+function focusSettings(id) {
+  const section = get(id);
+  if (!section?.getClientRects().length) return;
+  if (section instanceof HTMLDetailsElement) section.open = true;
+  if (!section.matches('input, textarea, select')) section.tabIndex = -1;
+  section.focus();
+}
+
+settingsNav.addEventListener('click', (event) => {
+  const anchor = event.target.closest('a[href^="#"]');
+  if (anchor) focusSettings(anchor.hash.slice(1));
+});
 let owner;
 let assistedPickupDate;
 let members = [];
@@ -232,11 +260,15 @@ async function refreshMembers(selected) {
   assignmentState();
 }
 
-async function refreshShops(selected = shopSelect.value) {
+async function refreshShops(selected = shopSelect.value, { requireSelected = false } = {}) {
   const shops = await request('/api/staff/shops');
   for (const select of [shopSelect, get('assignment-shop')]) {
     select.replaceChildren(...shops.map(({ id, name }) => new Option(name, id)));
     if (shops.some(({ id }) => id === selected)) select.value = selected;
+  }
+  if (requireSelected && selected && shops.length && selected !== shopSelect.value) {
+    shopSelect.prepend(new Option('Wybierz punkt', ''));
+    shopSelect.value = '';
   }
   shopSelect.hidden = get('staff-shop-label').hidden = shops.length === 0;
   get('refresh-bookings').hidden = shops.length === 0;
@@ -347,6 +379,7 @@ function clearSession() {
   refreshAssistedBooking();
   members = [];
   viewingShop++;
+  settingsNav.hidden = true;
   get('session-bar').hidden = true;
   get('session-identity').textContent = '';
   for (const id of [
@@ -373,8 +406,10 @@ async function initializeSession(session) {
   }
   owner = session.role === 'owner';
   assistedPickupDate = owner ? params.get('pickupDate') : null;
+  const settingsTarget = owner && settingsTargets.get(params.get('settings'));
   const dayLink = get('owner-day-link');
   dayLink.href = '/staff/owner-day';
+  dayLink.textContent = 'Plan dnia';
   if (/^\d{4}-\d{2}-\d{2}$/.test(assistedPickupDate)) {
     dayLink.href += '?date=' + assistedPickupDate;
   }
@@ -385,7 +420,29 @@ async function initializeSession(session) {
   get('bookings-card').hidden = false;
   get('owner-dashboard-link').hidden = get('owner-day-link').hidden = !owner;
   for (const id of ['owner-schedule', 'owner-catalog', 'partner-admin', 'policy-admin', 'member-admin']) get(id).hidden = !owner;
-  const shops = await refreshShops(params.get('shop') ?? undefined);
+  const shops = await refreshShops(params.get('shop') ?? undefined, { requireSelected: Boolean(settingsTarget) });
+  settingsNav.hidden = !settingsTarget;
+  for (const link of settingsNav.querySelectorAll('[data-shop-setting]')) {
+    link.hidden = shops.length === 0 || (link.hash === '#copy-shop-configuration' && shops.length < 2);
+  }
+  if (settingsTarget) {
+    if (params.get('returnTo') === 'shops') {
+      dayLink.href = '/staff/owner-shops';
+      dayLink.textContent = 'Wróć do punktów';
+    } else {
+      const context = new URLSearchParams();
+      if (shops.some(({ id }) => id === params.get('shop'))) context.set('shop', params.get('shop'));
+      const date = params.get('date');
+      if (/^\d{4}-\d{2}-\d{2}$/.test(date)) context.set('date', date);
+      dayLink.href = '/staff/owner-day' + (context.size ? '?' + context : '');
+      dayLink.textContent = 'Wróć do Planu dnia';
+    }
+    if (params.get('shop') && params.get('shop') !== shopSelect.value) {
+      showError(new Error('Wybrany punkt jest niedostępny.'));
+    } else {
+      focusSettings(settingsTarget);
+    }
+  }
   if (assistedPickupDate && params.get('shop') === shopSelect.value) get('assisted-title').focus();
   const bookingId = params.get('booking');
   if (bookingId && params.get('shop') === shopSelect.value) get('booking-' + bookingId)?.focus();
@@ -396,6 +453,7 @@ async function initializeSession(session) {
     ]);
     for (const [field, value] of Object.entries(policy)) policyForm.elements[field].value = value;
     for (const [field, value] of Object.entries(partner)) partnerForm.elements[field].value = value;
+    if (settingsTarget === 'widget-branding-heading') focusSettings(settingsTarget);
   }
 }
 

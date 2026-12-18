@@ -44,6 +44,20 @@
       <p id="saved" role="status" hidden></p>
       <label for="staff-shop" id="staff-shop-label" hidden>Punkt</label>
       <select id="staff-shop" hidden></select>
+      <nav id="owner-settings-links" aria-label="Ustawienia" hidden>
+        <a data-shop-setting href="#shop-settings-title">Ustawienia punktu</a>
+        <a data-shop-setting href="#opening-hours-settings">Godziny otwarcia</a>
+        <a data-shop-setting href="#online-stock-settings">Pula online</a>
+        <a data-shop-setting href="#minimum-notice">Reguły rezerwacji</a>
+        <a data-shop-setting href="#owner-catalog">Oferta i cennik</a>
+        <a data-shop-setting href="#holiday-hours">Wyjątki godzin otwarcia</a>
+        <a data-shop-setting href="#shop-renter-copy">Treści dla klientów</a>
+        <a data-shop-setting href="#copy-shop-configuration">Kopiowanie konfiguracji</a>
+        <a href="#widget-branding-heading">Widżety rezerwacji</a>
+        <a href="#partner-title">Dane sprzedawcy</a>
+        <a href="#policy-admin">Polityka anulowania</a>
+        <a href="/staff/owner-staff">Konta pracowników</a>
+      </nav>
       <button id="refresh-bookings" type="button" class="secondary" hidden>Odśwież rezerwacje</button>
       <p id="no-shops" hidden>Brak przypisanych punktów.</p>
       <div id="unfulfilled-refunds" role="status"></div>
@@ -103,10 +117,10 @@
       </details>
     </section>
     <section class="booking-card" id="shop-admin" aria-labelledby="shop-settings-title" hidden>
-      <h2 id="shop-settings-title">Ustawienia punktu</h2>
-      <p>Dostępna pula online</p>
+      <h2 id="shop-settings-title" tabindex="-1">Ustawienia punktu</h2>
+      <h3 id="online-stock-settings" tabindex="-1">Dostępna pula online</h3>
       <ul id="staff-stock"></ul>
-      <details id="owner-catalog" hidden>
+      <details id="owner-catalog" tabindex="-1" hidden>
         <summary>Oferta i cennik</summary>
         <div id="staff-catalog"></div>
       </details>
@@ -141,7 +155,7 @@
           <input id="max-rental" name="maxRentalMinutes" type="number" min="30" required>
           <label for="turnaround-buffer">Bufor po zwrocie (minuty)</label>
           <input id="turnaround-buffer" name="turnaroundBufferMinutes" type="number" min="0" required>
-          <fieldset>
+          <fieldset id="opening-hours-settings" tabindex="-1">
             <legend>Godziny otwarcia</legend>
             <p class="hint">Wpisz przedziały w polskim czasie, np. 09:00–12:00, 13:00–17:30. Puste pole oznacza dzień zamknięty.</p>
             <div id="opening-hours"></div>
