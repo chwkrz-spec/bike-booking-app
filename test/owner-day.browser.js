@@ -225,7 +225,9 @@ async function confirmCalendarBooking(post, date) {
   });
   const paymentId = payment.body.paymentUrl.split('/').at(-1);
   await post('/api/simulator/payments/' + paymentId + '/pay');
-  assert.equal((await post('/api/payment-notifications', { paymentId })).body.status, 'confirmed');
+  const booking = await post('/api/payment-notifications', { paymentId });
+  assert.equal(booking.body.status, 'confirmed');
+  return booking.body.bookingId;
 }
 
 test('Właściciel wysyła link z przyszłej daty i widzi odbiór oraz przyjęcie po płatności', async (t) => {
@@ -334,4 +336,69 @@ test('Historyczny Plan dnia proponuje najbliższy termin, a zamknięty dzień po
   await date.fill('2027-01-19');
   await pickup.selectOption('2027-01-19T10:00:00.000Z');
   await form.getByLabel('Termin zwrotu').selectOption('2027-01-19T11:00:00.000Z');
+});
+
+test('Właściciel potwierdza odbiór w Planie dnia i zachowuje wybrany dzień i punkt', async (t) => {
+  const app = await startTestApp(t);
+  const post = (path, body = {}, authenticated = false) => app.request(path, {
+    method: 'POST', body, ...(authenticated && { headers: { Authorization: staffAuthorization } }),
+  });
+  await confirmCalendarBooking(post, '2027-01-16');
+  app.advance(24 * 60 + 58);
+
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const owner = await browser.newPage({
+    viewport: { width: 360, height: 800 },
+    httpCredentials: { username: 'obsluga', password: 'showcase-credentials' },
+  });
+  owner.setDefaultTimeout(4000);
+  await owner.goto(app.origin + '/staff');
+  const pickup = owner.getByRole('region', { name: 'Odbiory i przyjęcia' })
+    .getByRole('listitem').filter({ hasText: 'Spóźniony odbiór' });
+  const count = owner.getByRole('group', { name: 'Spóźnione odbiory' });
+  await pickup.waitFor();
+  assert.equal(await count.innerText(), 'Spóźnione odbiory\n1');
+  await pickup.getByRole('button', { name: 'Szczegóły' }).click();
+  const details = owner.getByRole('dialog', { name: 'Odbiór · 15:00' });
+  await details.getByText('Przydziel rowery').click();
+  await details.getByLabel('Rower turystyczny 1').fill('TOUR-12');
+  await details.getByRole('button', { name: 'Zapisz przydział' }).click();
+  await details.getByText('Odbiór potwierdzony', { exact: true }).waitFor();
+  await details.getByText('Wydane rowery: TOUR-12').waitFor();
+  assert.equal(await count.innerText(), 'Spóźnione odbiory\n0');
+  assert.equal(await owner.locator('#day-date').getAttribute('datetime'), '2027-01-16');
+  assert.equal(await owner.getByLabel('Punkt', { exact: true }).inputValue(), 'warszawa-demo');
+  await owner.reload();
+  await owner.getByRole('region', { name: 'Odbiory i przyjęcia' }).getByText('Odbiór potwierdzony').waitFor();
+});
+
+test('Próba zapisania odbioru po wydaniu przez inną osobę pokazuje zapisany wynik', async (t) => {
+  const app = await startTestApp(t);
+  const post = (path, body = {}, headers) => app.request(path, { method: 'POST', body, headers });
+  const bookingId = await confirmCalendarBooking(post, '2027-01-15');
+  app.advance(58);
+
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const owner = await browser.newPage({
+    httpCredentials: { username: 'obsluga', password: 'showcase-credentials' },
+  });
+  owner.setDefaultTimeout(4000);
+  await owner.goto(app.origin + '/staff');
+  const count = owner.getByRole('group', { name: 'Spóźnione odbiory' });
+  await owner.getByRole('region', { name: 'Wymaga uwagi' }).getByRole('button', { name: 'Szczegóły' }).click();
+  const details = owner.getByRole('dialog', { name: 'Odbiór · 15:00' });
+  await details.getByText('Przydziel rowery').click();
+  await details.getByLabel('Rower turystyczny 1').fill('TOUR-12');
+
+  const pickupPath = '/api/staff/shops/warszawa-demo/bookings/' + bookingId + '/pickup';
+  assert.equal((await post(pickupPath, {
+    items: [{ itemId: 'rower-turystyczny', units: ['TOUR-42'] }],
+  }, { Authorization: staffAuthorization })).status, 200);
+  await details.getByRole('button', { name: 'Zapisz przydział' }).click();
+  await details.getByText('Odbiór potwierdzony', { exact: true }).waitFor();
+  await details.getByText('Wydane rowery: TOUR-42').waitFor();
+  assert.equal(await count.innerText(), 'Spóźnione odbiory\n0');
+  assert.equal(await details.getByLabel('Rower turystyczny 1').count(), 0);
 });

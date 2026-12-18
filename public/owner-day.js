@@ -1,4 +1,5 @@
 import { bindStaffAuth, formatTimeOnly, get, request, showError } from './common.js';
+import { pickupControls } from './staff-equipment.js';
 
 const dateFormat = new Intl.DateTimeFormat('pl-PL', {
   timeZone: 'Europe/Warsaw', weekday: 'long', year: 'numeric', month: 'long', day: 'numeric',
@@ -31,6 +32,10 @@ let maxDate;
 let visibleMonth;
 let shopStorageKey;
 let requestNumber = 0;
+let selectedDetails;
+const detailActions = get('day-details-actions');
+const detailError = get('day-details-error');
+const detailSaved = get('day-details-saved');
 
 function element(tag, value) {
   const node = document.createElement(tag);
@@ -107,7 +112,7 @@ function timestampElement(timestamp) {
   return time;
 }
 
-function showDetails(operation) {
+function renderDetails(operation) {
   const { type, status, scheduledAt, actualAt, scheduleHistory, renter } = operation;
   get('day-details-title').textContent = labels[type].name + ' · ' + formatTimeOnly(scheduledAt);
   get('day-details-status').textContent = statusText(operation);
@@ -131,7 +136,89 @@ function showDetails(operation) {
   contact.replaceChildren();
   if (renter.email) contact.append(element('dt', 'E-mail'), element('dd', renter.email));
   if (renter.phone) contact.append(element('dt', 'Telefon'), element('dd', renter.phone));
+}
+
+function isOpen(context) {
+  return details.open && selectedDetails === context;
+}
+
+function announceDetail(node, message) {
+  node.textContent = message;
+  node.hidden = false;
+}
+
+function renderBookingControls(operation, booking, saves) {
+  if (operation.type === 'pickup') {
+    const pickup = pickupControls(booking, saves);
+    if (pickup) detailActions.append(pickup);
+  }
+}
+
+async function loadBookingControls(context, operation) {
+  detailActions.replaceChildren();
+  try {
+    const bookings = await request('/api/staff/shops/' + context.shopId + '/bookings');
+    if (!isOpen(context)) return;
+    const booking = bookings.find(({ id }) => id === operation.bookingId);
+    if (booking) renderBookingControls(operation, booking, (form, action) => saves(form, action, context, operation));
+  } catch (error) {
+    if (isOpen(context)) announceDetail(detailError, error.message);
+  }
+}
+
+function saves(form, action, context, operation) {
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const button = event.submitter;
+    if (button.disabled || !isOpen(context)) return;
+    button.disabled = true;
+    detailError.hidden = true;
+    detailSaved.hidden = true;
+    const current = requestNumber;
+    try {
+      let message;
+      let failure;
+      try {
+        message = await action();
+      } catch (error) {
+        if (error.status !== 400 && error.status !== 409) throw error;
+        failure = error;
+      }
+      if (current !== requestNumber || (!message && !failure)) return;
+
+      const data = await refreshDay(selectedDate, { keepDetails: true });
+      if (!isOpen(context)) return;
+      if (!data) throw new Error('Nie udało się odświeżyć Planu dnia.');
+      const updated = [...data.operations, ...data.attention.map((entry) => entry.operation)]
+        .find((entry) => entry?.bookingId === operation.bookingId && entry.type === operation.type);
+      if (!updated) {
+        detailActions.replaceChildren();
+        get('day-details-status').textContent = 'Operacja zmieniła się i nie jest już widoczna w tym Planie dnia.';
+        return;
+      }
+      renderDetails(updated);
+      await loadBookingControls(context, updated);
+      if (!isOpen(context)) return;
+      if (message) announceDetail(detailSaved, message);
+      if (failure && updated.status === operation.status && updated.scheduledAt === operation.scheduledAt) {
+        announceDetail(detailError, failure.message);
+      }
+    } catch (error) {
+      if (isOpen(context)) announceDetail(detailError, error.message);
+    } finally {
+      button.disabled = false;
+    }
+  });
+}
+
+function showDetails(operation) {
+  const context = { shopId: shop.value };
+  selectedDetails = context;
+  detailError.hidden = true;
+  detailSaved.hidden = true;
+  renderDetails(operation);
   details.showModal();
+  loadBookingControls(context, operation);
 }
 
 function operationRow(operation, formatScheduledAt = formatTimeOnly) {
@@ -185,6 +272,10 @@ function clearSession() {
   get('day-operations').replaceChildren();
   renderAttention([]);
   get('day-details-contact').replaceChildren();
+  detailActions.replaceChildren();
+  detailError.hidden = true;
+  detailSaved.hidden = true;
+  selectedDetails = undefined;
   shop.replaceChildren();
   get('error').hidden = true;
   get('login-form').reset();
@@ -192,16 +283,19 @@ function clearSession() {
   get('login-card').hidden = false;
 }
 
-async function refreshDay(dateToLoad = selectedDate) {
+async function refreshDay(dateToLoad = selectedDate, { keepDetails = false } = {}) {
   const current = ++requestNumber;
   const params = new URLSearchParams(shop.value ? { shopId: shop.value } : {});
   if (dateToLoad) params.set('date', dateToLoad);
   const schedule = get('day-schedule');
-  schedule.hidden = true;
+  if (!keepDetails) {
+    schedule.hidden = true;
+    if (details.open) details.close();
+  }
   get('error').hidden = true;
-  if (details.open) details.close();
   try {
-    const { date, today: currentDate, calendar, shopId, counts, operations, attention } = await request('/api/staff/owner-day?' + params);
+    const data = await request('/api/staff/owner-day?' + params);
+    const { date, today: currentDate, calendar, shopId, counts, operations, attention } = data;
     if (current !== requestNumber) return;
     selectedDate = date;
     today = currentDate;
@@ -231,6 +325,7 @@ async function refreshDay(dateToLoad = selectedDate) {
     get('day-empty').hidden = operations.length > 0;
     renderAttention(attention);
     schedule.hidden = false;
+    return data;
   } catch (error) {
     if (current === requestNumber) showError(error);
   }
