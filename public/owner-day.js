@@ -1,5 +1,5 @@
 import { bindStaffAuth, formatTimeOnly, get, request, showError, warsawDateKey } from './common.js';
-import { equipmentReturnControl, noShowControl, pickupControls } from './staff-equipment.js';
+import { equipmentReturnControl, noShowControl, pickupControls, substitutionControls } from './staff-equipment.js';
 import { refundCaseRow } from './refund-case-links.js';
 
 const dateFormat = new Intl.DateTimeFormat('pl-PL', {
@@ -170,7 +170,15 @@ async function loadBookingControls(context, operation, isCurrent = () => isOpen(
     if (!isCurrent() || current !== context.controlsRequest) return;
     const booking = bookings.find(({ id }) => id === operation.bookingId);
     const controls = document.createDocumentFragment();
-    if (booking) renderBookingControls(operation, booking, (form, action) => saves(form, action, context), controls);
+    if (booking) {
+      const save = (form, action) => saves(form, action, context);
+      renderBookingControls(operation, booking, save, controls);
+      if (operation.type === 'pickup' && booking.atRiskItems.length) {
+        const stock = await request('/api/staff/shops/' + context.shopId + '/stock');
+        if (!isCurrent() || current !== context.controlsRequest) return;
+        controls.append(substitutionControls(booking, stock, save));
+      }
+    }
     // Reuse unchanged controls so background reads leave drafts and focus intact.
     const previous = context.controls;
     context.controls = Array.from(controls.children).map((node, index) => {
@@ -261,7 +269,7 @@ function showDetails(operation) {
   loadBookingControls(context, operation);
 }
 
-function operationRow(operation, formatScheduledAt = formatTimeOnly) {
+function operationRow(operation, formatScheduledAt = formatTimeOnly, atRiskItems = []) {
   const { type, status, scheduledAt, renter, items } = operation;
   const row = element('li', '');
   row.className = 'day-operation';
@@ -272,17 +280,17 @@ function operationRow(operation, formatScheduledAt = formatTimeOnly) {
   time.dateTime = scheduledAt;
   const identity = renter.email || renter.phone;
   heading.append(time, identity ? ' · ' + identity : '');
-  const state = element('p', closedLabels[status] ? labels[type].name + ' · ' + statusText(operation) : statusText(operation));
+  const state = element('p', statusText(operation));
+  if (atRiskItems.length) state.textContent = 'Zagrożona rezerwacja';
+  else if (closedLabels[status]) state.textContent = labels[type].name + ' · ' + state.textContent;
   state.className = 'day-status';
   body.append(heading, state);
-  const equipment = element('dl', '');
-  equipment.className = 'day-equipment';
-  for (const [kind, label] of [['bike', 'Rowery'], ['accessory', 'Akcesoria']]) {
-    const group = items.filter((item) => item.kind === kind);
-    if (group.length > 0) equipment.append(element('dt', label), element('dd', group.map(({ name, quantity }) => name + ' × ' + quantity).join(' · ')));
+  if (atRiskItems.length) {
+    for (const { name, shortBy } of atRiskItems) body.append(element('p', name + ' · brakuje ' + shortBy + ' szt.'));
+  } else {
+    body.append(equipmentList(items));
   }
-  body.append(equipment);
-  const button = element('button', 'Szczegóły');
+  const button = element('button', atRiskItems.length ? 'Sprawdź' : 'Szczegóły');
   button.type = 'button';
   button.className = 'ghost-btn';
   button.addEventListener('click', () => showDetails(operation));
@@ -290,11 +298,24 @@ function operationRow(operation, formatScheduledAt = formatTimeOnly) {
   return row;
 }
 
+function equipmentList(items) {
+  const equipment = element('dl', '');
+  equipment.className = 'day-equipment';
+  for (const [kind, label] of [['bike', 'Rowery'], ['accessory', 'Akcesoria']]) {
+    const group = items.filter((item) => item.kind === kind);
+    if (group.length > 0) equipment.append(element('dt', label), element('dd', group.map(({ name, quantity }) => name + ' × ' + quantity).join(' · ')));
+  }
+  return equipment;
+}
+
 function renderAttention(attention) {
   const rows = [];
+  const formatDate = (date) => timestampFormat.format(new Date(date));
   for (const entry of attention) {
     if (entry.kind === 'overdue-operation') {
-      rows.push(operationRow(entry.operation, (date) => timestampFormat.format(new Date(date))));
+      rows.push(operationRow(entry.operation, formatDate));
+    } else if (entry.kind === 'at-risk-booking') {
+      rows.push(operationRow(entry.operation, formatDate, entry.atRiskItems));
     } else if (entry.kind === 'refund-case') {
       rows.push(refundCaseRow(entry.refundCase));
     }

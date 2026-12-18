@@ -168,7 +168,6 @@ export function noShowControl(booking, saves, refreshShop) {
 
 export function equipmentOperations(booking, stock, saves, refreshShop) {
   const controls = document.createDocumentFragment();
-  const path = '/api/staff/shops/' + booking.shopId + '/bookings/' + booking.id;
   const notice = (text) => {
     const paragraph = document.createElement('p');
     paragraph.textContent = text;
@@ -180,9 +179,17 @@ export function equipmentOperations(booking, stock, saves, refreshShop) {
   if (equipmentReturn) controls.append(equipmentReturn);
   const noShow = noShowControl(booking, saves, refreshShop);
   if (noShow) controls.append(noShow);
+  controls.append(substitutionControls(booking, stock, saves, refreshShop));
+  return controls;
+}
 
+export function substitutionControls(booking, stock, saves, refreshShop) {
+  const controls = document.createDocumentFragment();
+  const path = '/api/staff/shops/' + booking.shopId + '/bookings/' + booking.id;
   for (const risk of booking.atRiskItems) {
-    notice('Zagrożona rezerwacja · ' + risk.name + ' · brakuje ' + risk.shortBy + ' szt.');
+    const notice = document.createElement('p');
+    notice.textContent = 'Zagrożona rezerwacja · ' + risk.name + ' · brakuje ' + risk.shortBy + ' szt.';
+    controls.append(notice);
     const item = booking.allocatedItems.find(({ itemId }) => itemId === risk.itemId);
     const options = stock.filter(({ id, kind, quantity }) => id !== item.itemId && kind === item.kind && quantity > 0);
     if (!options.length) continue;
@@ -190,6 +197,7 @@ export function equipmentOperations(booking, stock, saves, refreshShop) {
     const summary = document.createElement('summary');
     summary.textContent = 'Uzgodnij zamiennik';
     const form = document.createElement('form');
+    form.dataset.revision = booking.substitutionRevision;
     const id = booking.id + '-' + item.itemId;
     const label = document.createElement('label');
     const select = document.createElement('select');
@@ -211,7 +219,7 @@ export function equipmentOperations(booking, stock, saves, refreshShop) {
         quantity: quantity.valueAsNumber,
         revision: booking.substitutionRevision,
       });
-      await refreshShop();
+      await refreshShop?.();
       return 'Zapisano uzgodniony zamiennik.';
     });
     details.append(summary, form);

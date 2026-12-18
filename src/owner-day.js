@@ -84,7 +84,7 @@ export function openOwnerDay({ management, bookingsFor, activeRefundCasesFor, no
       throw new OperationError(400, 'Podaj prawidłową datę.');
     }
 
-    const bookings = selectedShop === null ? [] : bookingsFor(selectedShop);
+    const bookings = selectedShop === null ? [] : bookingsFor(selectedShop, time);
     let firstPickup = Infinity;
     let lastReturn = -Infinity;
     for (const { pickupAt, returnAt } of bookings) {
@@ -96,13 +96,15 @@ export function openOwnerDay({ management, bookingsFor, activeRefundCasesFor, no
     const date = minDate && requestedDate >= minDate && requestedDate <= maxDate ? requestedDate : today;
     const operations = [];
     const overdueOperations = [];
+    const atRiskBookings = [];
 
     for (const booking of bookings) {
-      const { id, items, renter } = booking;
+      const { id, items, renter, atRiskItems } = booking;
       let history;
       for (const { type, scheduledAt, performedAt, status } of operationsFor(booking, time)) {
         const scheduledDate = dateFormat.format(scheduledAt);
-        if (scheduledDate !== date && status !== 'late') continue;
+        const isAtRisk = type === 'pickup' && atRiskItems.length > 0;
+        if (scheduledDate !== date && status !== 'late' && !isAtRisk) continue;
 
         history ??= booking.scheduleHistory() ?? {};
         const closedAt = status === 'cancelled' || status === 'no_show' ? booking.closedAt() : null;
@@ -113,12 +115,14 @@ export function openOwnerDay({ management, bookingsFor, activeRefundCasesFor, no
           scheduleHistory: history[type] ?? [], items, renter,
         };
         if (status === 'late') overdueOperations.push(operation);
+        if (isAtRisk) atRiskBookings.push({ kind: 'at-risk-booking', operation, atRiskItems });
         if (scheduledDate === date) operations.push(operation);
       }
     }
 
     operations.sort(bySchedule);
     const attention = overdueOperations.sort(bySchedule).map((operation) => ({ kind: 'overdue-operation', operation }));
+    attention.push(...atRiskBookings.sort((left, right) => bySchedule(left.operation, right.operation)));
     if (selectedShop !== null) {
       for (const refundCase of activeRefundCasesFor(selectedShop)) attention.push({ kind: 'refund-case', refundCase });
     }
