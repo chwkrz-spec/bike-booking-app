@@ -81,6 +81,7 @@ const assets = new Map([
   ['/assets/payment.js', ['payment.js', 'text/javascript']],
   ['/assets/booking.js', ['booking.js', 'text/javascript']],
   ['/assets/staff.js', ['staff.js', 'text/javascript']],
+  ['/assets/staff-refund-cases.js', ['staff-refund-cases.js', 'text/javascript']],
   ['/assets/owner-dashboard.js', ['owner-dashboard.js', 'text/javascript']],
   ['/assets/owner-dashboard.css', ['owner-dashboard.css', 'text/css']],
   ['/assets/staff-amendments.js', ['staff-amendments.js', 'text/javascript']],
@@ -311,6 +312,13 @@ export function createApp({
         }
         if (path === '/api/staff/owner-dashboard' && method === 'GET') {
           return json(response, 200, booking.ownerDashboard(actor, Object.fromEntries(url.searchParams)));
+        }
+        if (path === '/api/staff/refund-cases' && method === 'GET') {
+          return json(response, 200, booking.staffRefundCases(actor));
+        }
+        const staffRefundCase = path.match(/^\/api\/staff\/refund-cases\/([\w-]+)$/);
+        if (staffRefundCase && method === 'GET') {
+          return json(response, 200, booking.staffRefundCase(actor, staffRefundCase[1]));
         }
         if (path === '/api/staff/bookings' && method === 'GET') {
           return json(response, 200, booking.staffBookings(actor));

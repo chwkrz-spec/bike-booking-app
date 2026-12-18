@@ -3,6 +3,7 @@ import { amendmentControls } from './staff-amendments.js';
 import { catalogForms, equipmentOperations, pickupControls, stockForms } from './staff-equipment.js';
 
 import { setupAssistedBooking } from './staff-assisted.js';
+import { clearRefundCases, loadRefundCases } from './staff-refund-cases.js';
 import { setupWidgets, showWidgetShops } from './staff-widgets.js';
 
 const dayNames = {
@@ -40,6 +41,8 @@ function displayBookings(bookings, stock) {
   list.replaceChildren();
   for (const booking of bookings) {
     const row = list.insertRow();
+    row.id = 'booking-' + booking.id;
+    row.tabIndex = -1;
     cell(row, formatSlot(booking));
     cell(row, ...booking.allocatedItems.map(({ name, quantity }) => name + ' × ' + quantity));
     cell(row, booking.email, booking.phone);
@@ -235,6 +238,7 @@ async function refreshShops(selected = shopSelect.value) {
     assignmentState();
   }
   await refreshShop();
+  return shops;
 }
 
 function saves(form, callback) {
@@ -328,6 +332,7 @@ assignmentForm.elements.assigned.addEventListener('change', () => {
 });
 
 function clearSession() {
+  clearRefundCases();
   owner = false;
   members = [];
   viewingShop++;
@@ -358,7 +363,11 @@ async function initializeSession(session) {
   get('bookings-card').hidden = false;
   get('owner-dashboard-link').hidden = !owner;
   for (const id of ['owner-schedule', 'owner-catalog', 'partner-admin', 'policy-admin', 'member-admin']) get(id).hidden = !owner;
-  await refreshShops();
+  const params = new URLSearchParams(window.location.search);
+  const shops = await refreshShops(params.get('shop') ?? undefined);
+  const bookingId = params.get('booking');
+  if (bookingId && params.get('shop') === shopSelect.value) get('booking-' + bookingId)?.focus();
+  await loadRefundCases(shops);
   if (owner) {
     const [partner, policy] = await Promise.all([
       request('/api/staff/partner'), request(policyPath), refreshMembers(), setupWidgets(saves),

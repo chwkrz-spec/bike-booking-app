@@ -33,18 +33,19 @@ export function openRefundCases(db, attemptsForObligation) {
     JOIN shops shop ON shop.id = checkout.shop_id
     LEFT JOIN bookings booking ON booking.payment_id = payment.id
   `;
-  const list = db.prepare(projection + ' ORDER BY cases.opened_at DESC, cases.id');
-  const find = db.prepare(projection + ' WHERE cases.id = ?');
+  const shopScope = '($shopIds IS NULL OR checkout.shop_id IN (SELECT value FROM json_each($shopIds)))';
+  const list = db.prepare(projection + ` WHERE ${shopScope} ORDER BY cases.opened_at DESC, cases.id`);
+  const find = db.prepare(projection + ` WHERE cases.id = $id AND ${shopScope}`);
 
   return {
     recordFailure(obligationId, time) {
       insert.run(obligationId, time);
     },
-    list() {
-      return list.all().map(summary);
+    list(shopIds = null) {
+      return list.all({ shopIds: shopIds === null ? null : JSON.stringify(shopIds) }).map(summary);
     },
-    detail(id) {
-      const row = find.get(id);
+    detail(id, shopIds = null) {
+      const row = find.get({ id, shopIds: shopIds === null ? null : JSON.stringify(shopIds) });
       if (!row) throw new OperationError(404, 'Nie znaleziono sprawy zwrotu środków.');
       const attempts = attemptsForObligation(row.id, row.payment_id);
       const refunded = attempts.filter(attempt => attempt.status === 'completed')
