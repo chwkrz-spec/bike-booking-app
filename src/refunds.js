@@ -30,7 +30,7 @@ function describe(row) {
   };
 }
 
-export function openRefunds(db) {
+export function openRefunds(db, transaction) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS refund_requests (
       id TEXT PRIMARY KEY,
@@ -70,8 +70,8 @@ export function openRefunds(db) {
       FROM refund_requests request;
   `);
   const projection = `
-    SELECT request.*, COALESCE(resolution.status, request.status) AS effective_status,
-      resolution.resolved_at
+    SELECT request.*, request.rowid AS sequence,
+      COALESCE(resolution.status, request.status) AS effective_status, resolution.resolved_at
     FROM refund_requests request LEFT JOIN refund_resolutions resolution ON resolution.refund_id = request.id
   `;
 
@@ -100,6 +100,49 @@ export function openRefunds(db) {
     WHERE refund_id = ? AND amount > 0`);
   const assign = db.prepare('INSERT INTO refund_allocations VALUES (?, ?, ?)');
   const cases = openRefundCases(db, attemptsForObligation);
+
+  const historicalFailures = db.prepare(`
+    SELECT obligation.obligation_id, MIN(COALESCE(resolution.resolved_at, request.requested_at)) AS failed_at
+    FROM refund_request_obligations obligation
+    JOIN refund_requests request ON request.id = obligation.refund_id
+    JOIN refund_requests origin ON origin.id = obligation.obligation_id AND origin.payment_id = request.payment_id
+    LEFT JOIN refund_resolutions resolution ON resolution.refund_id = request.id
+    WHERE obligation.amount > 0 AND COALESCE(resolution.status, request.status) = 'failed'
+    GROUP BY obligation.obligation_id
+  `);
+  const historicalCancellations = db.prepare(projection + `
+    WHERE request.request_key = 'whole-booking-cancellation'
+      AND request.reason = 'partner-cancellation'
+      AND COALESCE(resolution.status, request.status) = 'completed'
+      AND NOT EXISTS (SELECT 1 FROM refund_allocations WHERE refund_id = request.id)
+  `);
+
+  function outstandingAmount(refund) {
+    const attempts = obligationAttempts.all(refund.payment_id, refund.id);
+    const owed = attempts.find(attempt => attempt.id === refund.id)?.applied_amount ?? 0;
+    const reserved = attempts.filter(attempt => attempt.effective_status !== 'failed')
+      .reduce((sum, attempt) => sum + attempt.applied_amount, 0);
+    return Math.max(0, owed - reserved);
+  }
+
+  function importCancellationAllocations(cancellation) {
+    const unpaidAmendments = list.all(cancellation.payment_id)
+      .filter(refund => refund.sequence < cancellation.sequence && refund.reason === 'pickup-amendment' &&
+        refund.effective_status === 'failed' && (refund.resolved_at ?? refund.requested_at) <= cancellation.requested_at)
+      .map(refund => ({ id: refund.id, amount: outstandingAmount(refund) }))
+      .filter(refund => refund.amount > 0);
+    // A partner cancellation refunds the remaining prepayment. Older requests
+    // lack explicit allocations, so only assign amounts if all known balances fit.
+    if (unpaidAmendments.reduce((sum, refund) => sum + refund.amount, 0) > cancellation.amount) return;
+    for (const { id, amount } of unpaidAmendments) assign.run(cancellation.id, id, amount);
+  }
+
+  transaction(() => {
+    for (const cancellation of historicalCancellations.all()) importCancellationAllocations(cancellation);
+    for (const { obligation_id: id, failed_at: time } of historicalFailures.all()) {
+      cases.recordFailure(id, time);
+    }
+  });
 
   function recordResult(row) {
     if (row.effective_status === 'pending') return;
@@ -162,10 +205,7 @@ export function openRefunds(db) {
         let unallocated = amount;
         for (const prior of list.all(payment.id)) {
           if (prior.reason !== 'pickup-amendment' || prior.effective_status !== 'failed') continue;
-          const reserved = obligationAttempts.all(payment.id, prior.id)
-            .filter(attempt => attempt.effective_status !== 'failed')
-            .reduce((sum, attempt) => sum + attempt.applied_amount, 0);
-          const portion = Math.min(unallocated, prior.amount - reserved);
+          const portion = Math.min(unallocated, outstandingAmount(prior));
           if (portion <= 0) continue;
           assign.run(id, prior.id, portion);
           unallocated -= portion;
