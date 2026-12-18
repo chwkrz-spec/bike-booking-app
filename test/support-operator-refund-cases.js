@@ -37,5 +37,5 @@ export async function failedRefundCase(t, options) {
   const [refund] = (await history()).body;
   assert.equal(refund.status, 'pending');
   assert.equal((await post('/api/simulator/refunds/' + refund.id, { status: 'failed' })).status, 200);
-  return { app, post, refund, history, casePath: registry + '/' + refund.id };
+  return { app, post, bookingId, refund, history, casePath: registry + '/' + refund.id };
 }

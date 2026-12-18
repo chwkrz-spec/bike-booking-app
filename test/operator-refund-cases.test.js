@@ -41,6 +41,10 @@ test('Operator prowadzi i zamyka sprawę z saldem po udokumentowanej wypłacie p
       verification: closure.verification, evidence: closure.evidence, reason: closure.reason },
   ]);
   assert.deepEqual(await history(), financialHistory);
+  const partnerView = await app.request('/api/staff/refund-cases/' + refund.id, { headers: ownerHeaders });
+  assert.equal(partnerView.status, 200);
+  assert.equal(partnerView.body.status, 'closed');
+  assert.equal(JSON.stringify(partnerView.body).includes(closure.evidence), false);
 });
 
 test('Token operatora bez przypisanej osoby umożliwia odczyt, a czynności pozostają niedostępne', async t => {
@@ -49,4 +53,23 @@ test('Token operatora bez przypisanej osoby umożliwia odczyt, a czynności pozo
   assert.equal(result.status, 200);
   assert.equal(result.body.status, 'open');
   assert.equal((await post(casePath + '/start', {}, operatorHeaders)).status, 403);
+});
+
+test('Późniejsze potwierdzenie płatności zachowuje udokumentowany wynik ręcznego zamknięcia', async t => {
+  const { app, post, bookingId, casePath } = await failedRefundCase(t);
+  const closed = await post(casePath + '/close', {
+    verification: 'no-remaining-due',
+    evidence: 'Protokołem nr 188 potwierdzono brak należności przy odbiorze.',
+    reason: 'Wypożyczalnia potwierdziła rozliczenie zmiany.',
+  }, operatorHeaders);
+  assert.equal(closed.status, 200);
+  assert.equal(closed.body.financialStatus, 'failed');
+
+  // A subsequent full booking cancellation confirms a refund that also covers the original obligation.
+  assert.equal((await post('/api/staff/bookings/' + bookingId + '/cancel', {}, ownerHeaders)).status, 200);
+  const settled = await app.request(casePath, { headers: operatorHeaders });
+  assert.equal(settled.body.status, 'closed');
+  assert.equal(settled.body.financialStatus, 'completed');
+  assert.equal(settled.body.remainingAmount, 0);
+  assert.deepEqual(settled.body.timeline, closed.body.timeline);
 });
