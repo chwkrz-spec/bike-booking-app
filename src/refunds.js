@@ -52,6 +52,22 @@ export function openRefunds(db) {
       status TEXT NOT NULL,
       resolved_at INTEGER NOT NULL
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS refund_allocations (
+      refund_id TEXT NOT NULL REFERENCES refund_requests(id),
+      obligation_id TEXT NOT NULL REFERENCES refund_requests(id),
+      amount INTEGER NOT NULL CHECK (amount > 0),
+      PRIMARY KEY (refund_id, obligation_id),
+      CHECK (refund_id <> obligation_id)
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS refund_allocations_obligation ON refund_allocations(obligation_id);
+    CREATE VIEW IF NOT EXISTS refund_request_obligations AS
+      SELECT refund_id, obligation_id, amount FROM refund_allocations
+      UNION ALL
+      SELECT request.id,
+        CASE WHEN instr(request.request_key, '${failedRefundCoveragePrefix}') = 1
+          THEN substr(request.request_key, ${failedRefundCoveragePrefix.length + 1}) ELSE request.id END,
+        request.amount - COALESCE((SELECT SUM(a.amount) FROM refund_allocations a WHERE a.refund_id = request.id), 0)
+      FROM refund_requests request;
   `);
   const projection = `
     SELECT request.*, COALESCE(resolution.status, request.status) AS effective_status,
@@ -65,19 +81,32 @@ export function openRefunds(db) {
   const saveResolution = db.prepare('INSERT INTO refund_resolutions VALUES (?, ?, ?)');
   const save = db.prepare('INSERT INTO refund_requests VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
 
-  const obligationAttempts = db.prepare(projection + `
-    WHERE request.payment_id = ? AND (request.id = ? OR request.request_key = ?)
+  const obligationAttempts = db.prepare(`
+    SELECT request.*, COALESCE(resolution.status, request.status) AS effective_status,
+      resolution.resolved_at, obligation.amount AS applied_amount
+    FROM refund_request_obligations obligation
+    JOIN refund_requests request ON request.id = obligation.refund_id
+    LEFT JOIN refund_resolutions resolution ON resolution.refund_id = request.id
+    WHERE request.payment_id = ? AND obligation.obligation_id = ? AND obligation.amount > 0
     ORDER BY request.rowid
   `);
-  const cases = openRefundCases(db, (id, paymentId) =>
-    obligationAttempts.all(paymentId, id, failedRefundCoverageKey(id)).map(describe));
+  function attemptsForObligation(id, paymentId) {
+    return obligationAttempts.all(paymentId, id).map(row => ({
+      ...describe(row),
+      ...(row.applied_amount !== row.amount && { appliedAmount: row.applied_amount }),
+    }));
+  }
+  const allocatedObligations = db.prepare(`SELECT obligation_id FROM refund_request_obligations
+    WHERE refund_id = ? AND amount > 0`);
+  const assign = db.prepare('INSERT INTO refund_allocations VALUES (?, ?, ?)');
+  const cases = openRefundCases(db, attemptsForObligation);
 
-  function recordFailure(row) {
-    // Cancellation coverage fulfills the original pickup amendment obligation.
-    const sourceId = row.request_key.startsWith(failedRefundCoveragePrefix)
-      ? row.request_key.slice(failedRefundCoveragePrefix.length)
-      : row.id;
-    cases.recordFailure(sourceId, row.resolved_at ?? row.requested_at);
+  function recordResult(row) {
+    if (row.effective_status === 'pending') return;
+    for (const { obligation_id: id } of allocatedObligations.all(row.id)) {
+      if (row.effective_status === 'failed') cases.recordFailure(id, row.resolved_at ?? row.requested_at);
+      else cases.refreshSettlement(id);
+    }
   }
 
   function activeRefunds(paymentId) {
@@ -99,7 +128,7 @@ export function openRefunds(db) {
       }
       if (row.effective_status === 'pending') saveResolution.run(id, status, time);
       const resolved = byId.get(id);
-      if (resolved.effective_status === 'failed') recordFailure(resolved);
+      recordResult(resolved);
       return describe(resolved);
     },
     getByKey(paymentId, key) {
@@ -128,8 +157,22 @@ export function openRefunds(db) {
       const platformDebit = Math.max(0, cumulativeDebit - previousDebit);
       save.run(id, payment.id, key, amount, payment.total, originalCommission, platformDebit,
         reason, time, payment.provider === 'stripe' ? 'pending' : status, approvedBy ?? null, details === undefined ? null : JSON.stringify(details));
+      if (key === 'whole-booking-cancellation' && reason === 'partner-cancellation') {
+        // The authorized full cancellation includes any still-unpaid pickup amendment amounts.
+        let unallocated = amount;
+        for (const prior of list.all(payment.id)) {
+          if (prior.reason !== 'pickup-amendment' || prior.effective_status !== 'failed') continue;
+          const reserved = obligationAttempts.all(payment.id, prior.id)
+            .filter(attempt => attempt.effective_status !== 'failed')
+            .reduce((sum, attempt) => sum + attempt.applied_amount, 0);
+          const portion = Math.min(unallocated, prior.amount - reserved);
+          if (portion <= 0) continue;
+          assign.run(id, prior.id, portion);
+          unallocated -= portion;
+        }
+      }
       const created = find.get(payment.id, key);
-      if (created.effective_status === 'failed') recordFailure(created);
+      recordResult(created);
       return describe(created);
     },
   };

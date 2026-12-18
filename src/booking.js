@@ -1350,6 +1350,12 @@ export function openBooking({
         return equipmentReturn(selectStaffBooking.get(shopId, bookingId));
       });
     },
+    staffRefundCases(actor) {
+      return refunds.cases.list(management.shops(actor).map(({ id }) => id));
+    },
+    staffRefundCase(actor, caseId) {
+      return refunds.cases.detail(caseId, management.shops(actor).map(({ id }) => id));
+    },
     unfulfilledRefunds(actor, shopId) {
       management.accessible(actor, shopId);
       return db.prepare(`SELECT p.id FROM payments p JOIN checkouts c ON c.id=p.checkout_id

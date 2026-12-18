@@ -89,6 +89,7 @@ const assets = new Map([
   ['/assets/owner-day.js', ['owner-day.js', 'text/javascript']],
   ['/assets/owner-day.css', ['owner-day.css', 'text/css']],
   ['/assets/staff.js', ['staff.js', 'text/javascript']],
+  ['/assets/staff-refund-cases.js', ['staff-refund-cases.js', 'text/javascript']],
   ['/assets/owner-dashboard.js', ['owner-dashboard.js', 'text/javascript']],
   ['/assets/owner-dashboard.css', ['owner-dashboard.css', 'text/css']],
   ['/assets/staff-amendments.js', ['staff-amendments.js', 'text/javascript']],
@@ -303,7 +304,8 @@ export function createApp({
             }
             return await file(response, staffPages.get(path));
           }
-          if (path === '/staff' && actor.role === 'owner' && url.searchParams.get('view') !== 'operations') {
+          if (path === '/staff' && actor.role === 'owner' && url.searchParams.get('view') !== 'operations'
+            && !url.searchParams.get('refundCase')) {
             response.writeHead(302, { Location: '/staff/owner-day', 'Cache-Control': 'no-store' });
             return response.end();
           }
@@ -327,6 +329,13 @@ export function createApp({
         }
         if (path === '/api/staff/owner-dashboard' && method === 'GET') {
           return json(response, 200, booking.ownerDashboard(actor, Object.fromEntries(url.searchParams)));
+        }
+        if (path === '/api/staff/refund-cases' && method === 'GET') {
+          return json(response, 200, booking.staffRefundCases(actor));
+        }
+        const staffRefundCase = path.match(/^\/api\/staff\/refund-cases\/([\w-]+)$/);
+        if (staffRefundCase && method === 'GET') {
+          return json(response, 200, booking.staffRefundCase(actor, staffRefundCase[1]));
         }
         if (path === '/api/staff/bookings' && method === 'GET') {
           return json(response, 200, booking.staffBookings(actor));
