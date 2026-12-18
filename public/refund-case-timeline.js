@@ -5,7 +5,9 @@ export const verificationLabels = {
   'no-remaining-due': 'Nie pozostała kwota do zwrotu',
 };
 
-const operatorEventLabels = {
+const eventLabels = {
+  reported: 'Zgłoszenie',
+  noted: 'Notatka',
   started: 'Oznaczono jako W obsłudze',
   'manually-closed': 'Zamknięto po weryfikacji',
 };
@@ -16,12 +18,17 @@ export function renderRefundCaseTimeline(container, timeline) {
     return;
   }
   const list = document.createElement('ol');
-  for (const { type, actor, createdAt, verification, evidence, reason } of timeline) {
+  for (const { type, actor, createdAt, verification, evidence, reason, message } of timeline) {
     const item = document.createElement('li');
     const time = document.createElement('time');
     time.dateTime = createdAt;
     time.textContent = formatInstant(createdAt);
-    item.append(operatorEventLabels[type] ?? type, ' · ', actor, ' · ', time);
+    item.append(eventLabels[type] ?? type, ' · ', actor, ' · ', time);
+    if (message) {
+      const paragraph = document.createElement('p');
+      paragraph.textContent = message;
+      item.append(paragraph);
+    }
     for (const [label, value] of [
       ['Wynik weryfikacji', verificationLabels[verification]],
       ['Podstawa weryfikacji', evidence],

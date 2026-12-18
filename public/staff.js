@@ -3,7 +3,7 @@ import { amendmentControls } from './staff-amendments.js';
 import { catalogForms, equipmentOperations, pickupControls, stockForms } from './staff-equipment.js';
 
 import { setupAssistedBooking } from './staff-assisted.js';
-import { clearRefundCases, loadRefundCases } from './staff-refund-cases.js';
+import { clearRefundCases, loadRefundCases, refundReportLink } from './staff-refund-cases.js';
 import { setupWidgets, showWidgetShops } from './staff-widgets.js';
 
 const dayNames = {
@@ -36,7 +36,7 @@ function cell(row, ...values) {
   return element;
 }
 
-function displayBookings(bookings, stock) {
+function displayBookings(bookings, stock, pendingByBooking) {
   const list = get('reservations');
   list.replaceChildren();
   for (const booking of bookings) {
@@ -54,6 +54,11 @@ function displayBookings(bookings, stock) {
       const state = labels[booking.refundStatus];
       status.append('Zwrot po anulowaniu: ' + formatAmount(booking.cancellationRefund, booking.currency)
         + (state ? ' (' + state + ')' : ''));
+    }
+    for (const refund of pendingByBooking.get(booking.id) ?? []) {
+      const line = document.createElement('p');
+      line.append(formatAmount(refund.amount, booking.currency), ' · ', refundReportLink(refund.id));
+      status.append(line);
     }
     if (booking.canCancel) {
       const form = document.createElement('form');
@@ -137,29 +142,32 @@ function displaySettings(settings) {
 
 async function refreshShop() {
   const selected = ++viewingShop;
+  const shopId = shopSelect.value;
   const refunds = get('unfulfilled-refunds');
   refunds.replaceChildren();
   const loadAssisted = refreshAssistedBooking(shopSelect.value);
   get('shop-admin').hidden = true;
   get('list').hidden = true;
   get('empty').hidden = true;
-  if (!shopSelect.value) return;
+  if (!shopId) return;
   try {
     const catalogPath = staffShopPath('catalog');
-    const [bookings, stock, settings, catalog, renterCopy, outstanding] = await Promise.all([
+    const [bookings, stock, settings, catalog, renterCopy, outstanding, pending] = await Promise.all([
       request(staffShopPath('bookings')), request(staffShopPath('stock')), request(staffShopPath('settings')),
       owner ? request(catalogPath) : [], owner ? request(staffShopPath('renter-copy')) : null,
-      request(staffShopPath('unfulfilled-refunds')), loadAssisted,
+      request(staffShopPath('unfulfilled-refunds')), request('/api/staff/refund-cases/pending'), loadAssisted,
     ]);
     if (selected !== viewingShop) return;
+    const pendingHere = pending.filter(refund => refund.shopId === shopId);
     for (const refund of outstanding) {
       const line = document.createElement('p');
       const status = refund.status === 'failed' ? 'nieudany, sprawdź w Stripe' : 'oczekuje';
       line.textContent = 'Zwrot za niezrealizowaną rezerwację ' + formatAmount(refund.amount, 'PLN') +
         ' — ' + status + ' (request_id ' + refund.id + ')';
+      if (pendingHere.some(entry => entry.id === refund.id)) line.append(' · ', refundReportLink(refund.id));
       refunds.append(line);
     }
-    displayBookings(bookings, stock);
+    displayBookings(bookings, stock, Map.groupBy(pendingHere, entry => entry.bookingId));
     get('staff-stock').replaceChildren(...stockForms(stock, staffShopPath('stock'), saves, refreshShop));
     get('staff-catalog').replaceChildren(...catalogForms(catalog, catalogPath, saves, refreshShop));
     displaySettings(settings);
