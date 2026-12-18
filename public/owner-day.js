@@ -307,6 +307,9 @@ async function refreshDay(dateToLoad = selectedDate, { keepDetails = false } = {
     get('day-navigation').hidden = shopId === null;
     previousDay.disabled = adjacentDay(-1) === null;
     nextDay.disabled = adjacentDay(1) === null;
+    const memberParams = new URLSearchParams({ date });
+    if (shopId !== null) memberParams.set('shop', shopId);
+    get('day-members-link').href = '/staff/owner-staff?' + memberParams;
     if (shopId === null) return;
     const bookingParams = new URLSearchParams({
       view: 'operations', shop: shopId, pickupDate: date < today ? 'next' : date,
@@ -345,14 +348,20 @@ async function initializeSession(session) {
     const shops = await request('/api/staff/shops');
     if (current !== requestNumber) return;
     shop.replaceChildren(...shops.map(({ name, id }) => new Option(name, id)));
-    try {
-      const rememberedShop = localStorage.getItem(shopStorageKey);
-      if (shops.some(({ id }) => id === rememberedShop)) shop.value = rememberedShop;
-    } catch {
-      // Keep the first accessible shop when browser storage is disabled.
+    const params = new URLSearchParams(location.search);
+    const requestedShop = params.get('shop');
+    if (shops.some(({ id }) => id === requestedShop)) {
+      shop.value = requestedShop;
+    } else {
+      try {
+        const rememberedShop = localStorage.getItem(shopStorageKey);
+        if (shops.some(({ id }) => id === rememberedShop)) shop.value = rememberedShop;
+      } catch {
+        // Keep the first accessible shop when browser storage is disabled.
+      }
     }
     get('day-shop-control').hidden = shops.length === 0;
-    await refreshDay(new URLSearchParams(location.search).get('date') ?? undefined);
+    await refreshDay(params.get('date') ?? undefined);
   } catch (error) {
     if (current === requestNumber) showError(error);
   }
