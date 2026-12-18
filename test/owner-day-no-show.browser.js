@@ -34,6 +34,7 @@ test('Właściciel oznacza Nieodebranie sprzętu od upływu uzgodnionego czasu o
     httpCredentials: { username: 'obsluga', password: 'showcase-credentials' },
   });
   page.setDefaultTimeout(4000);
+  await page.clock.install();
   app.advance(86);
   const overlapping = { ...selection, slotId: date + 'T15:00:00.000Z', returnAt: date + 'T15:30:00.000Z' };
   assert.equal((await post('/api/checkouts', overlapping)).status, 409);
@@ -50,8 +51,7 @@ test('Właściciel oznacza Nieodebranie sprzętu od upływu uzgodnionego czasu o
   assert.equal(await noShow.count(), 0);
 
   app.advance(1);
-  await details.getByRole('button', { name: 'Zamknij' }).click();
-  await pickup.getByRole('button', { name: 'Szczegóły' }).click();
+  await page.clock.fastForward(60_000);
   await noShow.waitFor();
   page.once('dialog', (confirmation) => confirmation.dismiss());
   await noShow.click();

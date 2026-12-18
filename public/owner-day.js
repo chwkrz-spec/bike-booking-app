@@ -33,6 +33,8 @@ let maxDate;
 let visibleMonth;
 let shopStorageKey;
 let requestNumber = 0;
+let navigationPending = false;
+let followToday = true;
 let selectedDetails;
 const detailActions = get('day-details-actions');
 const detailError = get('day-details-error');
@@ -85,8 +87,8 @@ function renderCalendar() {
   const firstAvailableMonth = (minDate && minDate < today ? minDate : today).slice(0, 7);
   const lastAvailableMonth = (maxDate && maxDate > today ? maxDate : today).slice(0, 7);
   const month = visibleMonth.slice(0, 7);
-  get('day-calendar-previous').disabled = month === firstAvailableMonth;
-  get('day-calendar-next').disabled = month === lastAvailableMonth;
+  get('day-calendar-previous').disabled = month <= firstAvailableMonth;
+  get('day-calendar-next').disabled = month >= lastAvailableMonth;
 
   const start = (first.getUTCDay() + 6) % 7;
   const days = get('day-calendar-days');
@@ -101,7 +103,7 @@ function renderCalendar() {
     if (date === visibleMonth) button.style.gridColumnStart = start + 1;
     button.addEventListener('click', () => {
       calendarDialog.close();
-      refreshDay(date);
+      navigateDay(date);
     });
     days.append(button);
   }
@@ -148,40 +150,77 @@ function announceDetail(node, message) {
   node.hidden = false;
 }
 
-function renderBookingControls(operation, booking, saves) {
+function renderBookingControls(operation, booking, saves, target) {
   if (operation.type === 'pickup') {
     const pickup = pickupControls(booking, saves);
-    if (pickup) detailActions.append(pickup);
+    if (pickup) target.append(pickup);
     const noShow = noShowControl(booking, saves);
-    if (noShow) detailActions.append(noShow);
+    if (noShow) target.append(noShow);
   }
   if (operation.type === 'return') {
     const equipmentReturn = equipmentReturnControl(booking, saves, { ownerDay: true });
-    if (equipmentReturn) detailActions.append(equipmentReturn);
+    if (equipmentReturn) target.append(equipmentReturn);
   }
 }
 
-async function loadBookingControls(context, operation) {
-  detailActions.replaceChildren();
+async function loadBookingControls(context, operation, isCurrent = () => isOpen(context)) {
+  const current = ++context.controlsRequest;
   try {
     const bookings = await request('/api/staff/shops/' + context.shopId + '/bookings');
-    if (!isOpen(context)) return;
+    if (!isCurrent() || current !== context.controlsRequest) return;
     const booking = bookings.find(({ id }) => id === operation.bookingId);
-    if (booking) renderBookingControls(operation, booking, (form, action) => saves(form, action, context, operation));
+    const controls = document.createDocumentFragment();
+    if (booking) renderBookingControls(operation, booking, (form, action) => saves(form, action, context), controls);
+    // Reuse unchanged controls so background reads leave drafts and focus intact.
+    const previous = context.controls;
+    context.controls = Array.from(controls.children).map((node, index) => {
+      const markup = node.outerHTML;
+      if (previous[index]?.markup === markup) return previous[index];
+      detailActions.insertBefore(node, detailActions.children[index] ?? null);
+      previous[index]?.node.remove();
+      return { markup, node };
+    });
+    for (const { node } of previous.slice(context.controls.length)) node.remove();
   } catch (error) {
-    if (isOpen(context)) announceDetail(detailError, error.message);
+    if (isCurrent() && current === context.controlsRequest) announceDetail(detailError, error.message);
   }
 }
 
-function saves(form, action, context, operation) {
+async function refreshDetails(data, context, isCurrent) {
+  const operation = context.operation;
+  const matches = (entry) => entry?.bookingId === operation.bookingId && entry.type === operation.type;
+  let updated = data.operations.find(matches) ?? data.attention.map((entry) => entry.operation).find(matches);
+  const scheduledDate = warsawDateKey(operation.scheduledAt);
+  if (!updated && scheduledDate !== data.date) {
+    const params = new URLSearchParams({ shopId: context.shopId, date: scheduledDate });
+    const scheduledDay = await request('/api/staff/owner-day?' + params);
+    updated = scheduledDay.operations.find(matches);
+  }
+  if (!isCurrent()) return;
+  if (!updated) {
+    context.controlsRequest++;
+    context.controls = [];
+    detailActions.replaceChildren();
+    get('day-details-status').textContent = 'Operacja zmieniła się i nie jest już widoczna w tym Planie dnia.';
+    return;
+  }
+  context.operation = updated;
+  renderDetails(updated);
+  await loadBookingControls(context, updated, isCurrent);
+  return isCurrent() ? updated : undefined;
+}
+
+function saves(form, action, context) {
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
     const button = event.submitter;
-    if (button.disabled || !isOpen(context)) return;
+    if (context.saving || button.disabled || !isOpen(context)) return;
+    context.saving = true;
     button.disabled = true;
     detailError.hidden = true;
     detailSaved.hidden = true;
-    const current = requestNumber;
+    const operation = context.operation;
+    const dateToRefresh = selectedDate;
     try {
       let message;
       let failure;
@@ -191,28 +230,13 @@ function saves(form, action, context, operation) {
         if (error.status !== 400 && error.status !== 409) throw error;
         failure = error;
       }
-      if (current !== requestNumber || (!message && !failure)) return;
+      if ((!message && !failure) || navigationPending || shop.value !== context.shopId || dateToRefresh !== selectedDate) return;
 
-      const data = await refreshDay(selectedDate, { keepDetails: true });
+      const data = await refreshDay(dateToRefresh, { keepDetails: true });
       if (!isOpen(context)) return;
       if (!data) throw new Error('Nie udało się odświeżyć Planu dnia.');
-      const matchesOperation = (entry) => entry?.bookingId === operation.bookingId && entry.type === operation.type;
-      let updated = [...data.operations, ...data.attention.map((entry) => entry.operation)].find(matchesOperation);
-      const scheduledDate = warsawDateKey(operation.scheduledAt);
-      if (!updated && scheduledDate !== data.date) {
-        const params = new URLSearchParams({ shopId: context.shopId, date: scheduledDate });
-        const scheduledDay = await request('/api/staff/owner-day?' + params);
-        if (!isOpen(context)) return;
-        updated = scheduledDay.operations.find(matchesOperation);
-      }
-      if (!updated) {
-        detailActions.replaceChildren();
-        get('day-details-status').textContent = 'Operacja zmieniła się i nie jest już widoczna w tym Planie dnia.';
-        return;
-      }
-      renderDetails(updated);
-      await loadBookingControls(context, updated);
-      if (!isOpen(context)) return;
+      const updated = await refreshDetails(data, context, () => isOpen(context));
+      if (!updated) return;
       if (message) announceDetail(detailSaved, message);
       if (failure && updated.status === operation.status && updated.scheduledAt === operation.scheduledAt) {
         announceDetail(detailError, failure.message);
@@ -220,13 +244,15 @@ function saves(form, action, context, operation) {
     } catch (error) {
       if (isOpen(context)) announceDetail(detailError, error.message);
     } finally {
+      context.saving = false;
       button.disabled = false;
     }
   });
 }
 
 function showDetails(operation) {
-  const context = { shopId: shop.value };
+  const context = { shopId: shop.value, operation, controlsRequest: 0, controls: [], saving: false };
+  detailActions.replaceChildren();
   selectedDetails = context;
   detailError.hidden = true;
   detailSaved.hidden = true;
@@ -279,6 +305,7 @@ function renderAttention(attention) {
 
 function clearSession() {
   requestNumber++;
+  navigationPending = false;
   if (details.open) details.close();
   if (calendarDialog.open) calendarDialog.close();
   selectedDate = undefined;
@@ -299,13 +326,14 @@ function clearSession() {
   get('login-card').hidden = false;
 }
 
-async function refreshDay(dateToLoad = selectedDate, { keepDetails = false } = {}) {
+async function refreshDay(dateToLoad, { keepDetails = false } = {}) {
   const current = ++requestNumber;
   const params = new URLSearchParams(shop.value ? { shopId: shop.value } : {});
   if (dateToLoad) params.set('date', dateToLoad);
   const schedule = get('day-schedule');
   const settingsLinks = document.querySelectorAll('[data-shop-settings]');
   if (!keepDetails) {
+    navigationPending = true;
     schedule.hidden = true;
     for (const link of settingsLinks) link.hidden = true;
     if (details.open) details.close();
@@ -315,9 +343,12 @@ async function refreshDay(dateToLoad = selectedDate, { keepDetails = false } = {
     const data = await request('/api/staff/owner-day?' + params);
     const { date, today: currentDate, calendar, shopId, counts, operations, attention } = data;
     if (current !== requestNumber) return;
+    const calendarChanged = selectedDate !== date || today !== currentDate
+      || minDate !== calendar.minDate || maxDate !== calendar.maxDate;
     selectedDate = date;
     today = currentDate;
     ({ minDate, maxDate } = calendar);
+    if (calendarDialog.open && calendarChanged) renderCalendar();
     const time = get('day-date');
     time.dateTime = date;
     time.textContent = dateFormat.format(new Date(date));
@@ -358,6 +389,28 @@ async function refreshDay(dateToLoad = selectedDate, { keepDetails = false } = {
     return data;
   } catch (error) {
     if (current === requestNumber) showError(error);
+  } finally {
+    if (current === requestNumber && !keepDetails) navigationPending = false;
+  }
+}
+
+function navigateDay(date) {
+  followToday = !date;
+  return refreshDay(date);
+}
+
+async function refreshCurrentDay() {
+  const context = selectedDetails;
+  if (!selectedDate || navigationPending || context?.saving) return;
+  const pending = refreshDay(followToday ? undefined : selectedDate, { keepDetails: true });
+  const current = requestNumber;
+  const data = await pending;
+  const isCurrent = () => current === requestNumber && isOpen(context) && !context.saving;
+  if (!data || !context || !isCurrent()) return;
+  try {
+    await refreshDetails(data, context, isCurrent);
+  } catch (error) {
+    if (isCurrent()) announceDetail(detailError, error.message);
   }
 }
 
@@ -388,17 +441,17 @@ async function initializeSession(session) {
       }
     }
     get('day-shop-control').hidden = shops.length === 0;
-    await refreshDay(params.get('date') ?? undefined);
+    await navigateDay(params.get('date'));
   } catch (error) {
     if (current === requestNumber) showError(error);
   }
 }
 
 bindStaffAuth({ onLogin: initializeSession, onLogout: clearSession });
-shop.addEventListener('change', () => refreshDay());
-previousDay.addEventListener('click', () => refreshDay(adjacentDay(-1)));
-nextDay.addEventListener('click', () => refreshDay(adjacentDay(1)));
-get('day-today').addEventListener('click', () => refreshDay(today));
+shop.addEventListener('change', () => refreshDay(followToday ? undefined : selectedDate));
+previousDay.addEventListener('click', () => navigateDay(adjacentDay(-1)));
+nextDay.addEventListener('click', () => navigateDay(adjacentDay(1)));
+get('day-today').addEventListener('click', () => navigateDay());
 get('day-calendar-open').addEventListener('click', () => {
   visibleMonth = selectedDate.slice(0, 7) + '-01';
   renderCalendar();
@@ -419,3 +472,8 @@ try {
   if (error.status === 401) clearSession();
   else showError(error);
 }
+
+setInterval(refreshCurrentDay, 60_000);
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') refreshCurrentDay();
+});
