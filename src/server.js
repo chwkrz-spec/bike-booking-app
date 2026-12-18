@@ -434,7 +434,11 @@ export function createApp({
           const input = await staffBody(request);
           if (action === 'pickup') return json(response, 200, booking.assignPickup(actor, shopId, bookingId, input));
           if (action === 'substitute') return json(response, 200, booking.substituteEquipment(actor, shopId, bookingId, input));
-          if (action === 'return') return json(response, 200, booking.returnEquipment(actor, shopId, bookingId));
+          if (action === 'return') {
+            return json(response, 200, booking.returnEquipment(actor, shopId, bookingId, {
+              reportExisting: input?.reportExisting === true,
+            }));
+          }
           return json(response, 200, booking.markNoShow(actor, shopId, bookingId));
         }
         const assisted = path.match(/^\/api\/staff\/shops\/([\w-]+)\/(assisted-offer|payment-links)$/);
