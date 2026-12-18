@@ -1,5 +1,6 @@
 import { bindStaffAuth, formatTimeOnly, get, request, showError } from './common.js';
 import { pickupControls } from './staff-equipment.js';
+import { refundCaseRow } from './refund-case-links.js';
 
 const dateFormat = new Intl.DateTimeFormat('pl-PL', {
   timeZone: 'Europe/Warsaw', weekday: 'long', year: 'numeric', month: 'long', day: 'numeric',
@@ -255,6 +256,8 @@ function renderAttention(attention) {
   for (const entry of attention) {
     if (entry.kind === 'overdue-operation') {
       rows.push(operationRow(entry.operation, (date) => timestampFormat.format(new Date(date))));
+    } else if (entry.kind === 'refund-case') {
+      rows.push(refundCaseRow(entry.refundCase));
     }
   }
   get('day-attention').replaceChildren(...rows);

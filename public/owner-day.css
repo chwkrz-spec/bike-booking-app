@@ -83,7 +83,8 @@
   border-color: #163f34;
 }
 
-#day-schedule > section + section {
+#day-schedule > section + section,
+#payments-shop-content > section + section {
   margin-top: 1.25rem;
 }
 

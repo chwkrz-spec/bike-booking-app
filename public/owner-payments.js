@@ -1,4 +1,5 @@
 import { bindStaffAuth, get, request, showError } from './common.js';
+import { refundCaseRow } from './refund-case-links.js';
 
 const dateFormat = new Intl.DateTimeFormat('pl-PL', {
   timeZone: 'UTC', day: '2-digit', month: '2-digit', year: 'numeric',
@@ -32,13 +33,15 @@ async function refreshPayments() {
   content.hidden = true;
   get('error').hidden = true;
   try {
-    const { shopId, period, finances } = await request('/api/staff/owner-payments?' + params);
+    const { shopId, period, finances, refundCases } = await request('/api/staff/owner-payments?' + params);
     if (current !== requestNumber) return;
     renderDate('payments-from', period.from);
     renderDate('payments-to', period.to);
     const money = new Intl.NumberFormat('pl-PL', { style: 'currency', currency: finances.currency });
     get('payments-collected').textContent = money.format(finances.collected / 100);
     get('payments-refunded').textContent = money.format(finances.refunded / 100);
+    get('payments-refund-cases').hidden = refundCases.length === 0;
+    get('payments-refund-case-list').replaceChildren(...refundCases.map(refundCaseRow));
     try {
       localStorage.setItem(shopStorageKey, shopId);
     } catch {

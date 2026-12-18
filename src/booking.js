@@ -789,7 +789,8 @@ export function openBooking({
   }
 
   const paymentFinances = openPaymentFinances(db, refunds);
-  const ownerPayments = openOwnerPayments({ management, paymentFinances, now });
+  const activeRefundCasesFor = (shopId) => refunds.cases.list([shopId], { activeOnly: true });
+  const ownerPayments = openOwnerPayments({ management, paymentFinances, activeRefundCasesFor, now });
   const ownerDashboard = openOwnerDashboard({
     management, paymentFinances, now,
     bookingsFor: (shopId) => listBookings.all(shopId).map((saved) => {
@@ -805,7 +806,7 @@ export function openBooking({
   });
 
   const ownerDay = openOwnerDay({
-    management, now,
+    management, activeRefundCasesFor, now,
     bookingsFor: (shopId) => listBookings.all(shopId).map((saved) => {
       const row = amendedBooking(saved);
       return {
