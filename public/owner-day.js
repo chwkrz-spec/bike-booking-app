@@ -311,7 +311,7 @@ async function refreshDay(dateToLoad = selectedDate, { keepDetails = false } = {
   get('error').hidden = true;
   try {
     const data = await request('/api/staff/owner-day?' + params);
-    const { date, today: currentDate, calendar, shopId, counts, operations, attention } = data;
+    const { date, today: currentDate, calendar, shopId, counts, onlineBikes, operations, attention } = data;
     if (current !== requestNumber) return;
     selectedDate = date;
     today = currentDate;
@@ -349,6 +349,7 @@ async function refreshDay(dateToLoad = selectedDate, { keepDetails = false } = {
     get('planned-returns').textContent = counts.plannedReturns;
     get('late-pickups').textContent = counts.latePickups;
     get('late-returns').textContent = counts.lateReturns;
+    get('online-bikes').textContent = onlineBikes;
     get('day-operations').replaceChildren(...operations.map((operation) => operationRow(operation)));
     get('day-empty').hidden = operations.length > 0;
     renderAttention(attention);
