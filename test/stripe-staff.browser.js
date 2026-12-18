@@ -10,7 +10,7 @@ test('Link obsługi zachowuje termin i potwierdzona wpłata Stripe zajmuje sprz�
   t.after(() => browser.close());
   const employee = await browser.newPage({ httpCredentials: { username: 'obsluga', password: 'showcase-credentials' } });
   employee.setDefaultTimeout(5000);
-  await employee.goto(app.origin + '/staff');
+  await employee.goto(app.origin + '/staff?view=operations');
   const form = employee.getByRole('region', { name: 'Rezerwacja przygotowana przez obsługę' });
   await form.getByLabel('Termin odbioru').selectOption('2027-01-15T14:00:00.000Z');
   await form.getByLabel('Termin zwrotu').selectOption('2027-01-15T15:30:00.000Z');

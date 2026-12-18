@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { date, post, staff, staffBookings, refundHistory, stripeFixture } from './support-stripe.js';
+import { operator, date, post, staff, staffBookings, refundHistory, stripeFixture } from './support-stripe.js';
 
 async function verifySettlement({ app, id, calls }, booking, amount, partnerDebit, platformDebit) {
   const history = () => refundHistory(app, booking);
@@ -61,4 +61,38 @@ test('Dodatkowy zwrot po zmianie rezerwacji nie ukrywa oczekującego ani nieudan
     assert.equal((await staffBookings(app))[0].refundStatus, status);
     await app.server.flushPayments();
   }
+});
+
+test('Rejestr grupuje próby tej samej należności i zachowuje drugą sprawę tej samej płatności', async t => {
+  const trial = await stripeFixture(t, false, undefined, { hourlyRate: 8000, accessoryRate: 1000 });
+  const { app, id, refundStatuses } = trial;
+  const booking = await removeHelmet(trial);
+  assert.equal((await post(app, '/api/staff/bookings/' + booking.id + '/cancel', {}, staff)).status, 200);
+
+  await app.server.flushPayments();
+  refundStatuses.push('failed', 'failed', 'failed');
+  for (let i = 0; i < 3; i++) await app.server.flushPayments();
+
+  const registry = '/api/operator/refund-cases';
+  const read = path => app.request(path, { headers: operator });
+  const { status, body: entries } = await read(registry);
+  assert.equal(status, 200);
+  assert.deepEqual(entries.map(entry => entry.amount).sort((a, b) => a - b), [1000, 9000]);
+  for (const entry of entries) {
+    assert.equal(entry.paymentId, id);
+    assert.equal(entry.bookingId, booking.id);
+    assert.equal(entry.status, 'open');
+  }
+
+  const amendment = await read(registry + '/' + entries.find(entry => entry.amount === 1000).id);
+  assert.equal(amendment.status, 200);
+  assert.deepEqual(amendment.body.attempts.map(({ amount, reason, status }) => [amount, reason, status]), [
+    [1000, 'pickup-amendment', 'failed'],
+    [1000, 'partner-cancellation', 'failed'],
+  ]);
+  const cancellation = await read(registry + '/' + entries.find(entry => entry.amount === 9000).id);
+  assert.equal(cancellation.status, 200);
+  assert.deepEqual(cancellation.body.attempts.map(({ amount, reason, status }) => [amount, reason, status]), [
+    [9000, 'partner-cancellation', 'failed'],
+  ]);
 });
