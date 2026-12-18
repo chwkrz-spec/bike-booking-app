@@ -99,7 +99,7 @@ export function openRefunds(db, transaction) {
   const allocatedObligations = db.prepare(`SELECT obligation_id FROM refund_request_obligations
     WHERE refund_id = ? AND amount > 0`);
   const assign = db.prepare('INSERT INTO refund_allocations VALUES (?, ?, ?)');
-  const cases = openRefundCases(db, attemptsForObligation);
+  const cases = openRefundCases(db, attemptsForObligation, transaction);
 
   const historicalFailures = db.prepare(`
     SELECT obligation.obligation_id, MIN(COALESCE(resolution.resolved_at, request.requested_at)) AS failed_at
