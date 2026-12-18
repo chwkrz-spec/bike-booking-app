@@ -134,14 +134,14 @@ function showDetails(operation) {
   details.showModal();
 }
 
-function operationRow(operation) {
+function operationRow(operation, formatScheduledAt = formatTimeOnly) {
   const { type, status, scheduledAt, renter, items } = operation;
   const row = element('li', '');
   row.className = 'day-operation';
   row.classList.toggle('day-operation-late', status === 'late');
   const body = element('div', '');
   const heading = element('h3', '');
-  const time = element('time', formatTimeOnly(scheduledAt));
+  const time = element('time', formatScheduledAt(scheduledAt));
   time.dateTime = scheduledAt;
   const identity = renter.email || renter.phone;
   heading.append(time, identity ? ' · ' + identity : '');
@@ -163,6 +163,17 @@ function operationRow(operation) {
   return row;
 }
 
+function renderAttention(attention) {
+  const rows = [];
+  for (const entry of attention) {
+    if (entry.kind === 'overdue-operation') {
+      rows.push(operationRow(entry.operation, (date) => timestampFormat.format(new Date(date))));
+    }
+  }
+  get('day-attention').replaceChildren(...rows);
+  get('day-attention-empty').hidden = rows.length > 0;
+}
+
 function clearSession() {
   requestNumber++;
   if (details.open) details.close();
@@ -172,6 +183,7 @@ function clearSession() {
   get('day-plan').hidden = true;
   get('session-identity').textContent = '';
   get('day-operations').replaceChildren();
+  renderAttention([]);
   get('day-details-contact').replaceChildren();
   shop.replaceChildren();
   get('error').hidden = true;
@@ -189,7 +201,7 @@ async function refreshDay(dateToLoad = selectedDate) {
   get('error').hidden = true;
   if (details.open) details.close();
   try {
-    const { date, today: currentDate, calendar, shopId, counts, operations } = await request('/api/staff/owner-day?' + params);
+    const { date, today: currentDate, calendar, shopId, counts, operations, attention } = await request('/api/staff/owner-day?' + params);
     if (current !== requestNumber) return;
     selectedDate = date;
     today = currentDate;
@@ -211,8 +223,9 @@ async function refreshDay(dateToLoad = selectedDate) {
     get('planned-returns').textContent = counts.plannedReturns;
     get('late-pickups').textContent = counts.latePickups;
     get('late-returns').textContent = counts.lateReturns;
-    get('day-operations').replaceChildren(...operations.map(operationRow));
+    get('day-operations').replaceChildren(...operations.map((operation) => operationRow(operation)));
     get('day-empty').hidden = operations.length > 0;
+    renderAttention(attention);
     schedule.hidden = false;
   } catch (error) {
     if (current === requestNumber) showError(error);
