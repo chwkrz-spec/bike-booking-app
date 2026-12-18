@@ -30,6 +30,18 @@ _Avoid_: Client
 **Booking (Rezerwacja)**:
 A commitment by a Shop to provide specified quantities of rental equipment for one pickup and return period at that Shop. A Booking can include several Bike Categories and Accessories.
 
+**Pickup (Odbiór)**:
+The handover of equipment by a **Shop** to the **Renter** for a **Booking**.
+
+**Equipment Return (Przyjęcie)**:
+The handover of rented equipment back to the **Shop** by the **Renter**.
+
+**Refund (Zwrot środków)**:
+The return of all or part of a payment to the **Renter**.
+
+**Refund Case (Sprawa zwrotu środków)**:
+A case in which the **Platform Operator** tracks a problem with a **Refund** through resolution. The case and the financial transaction have independent statuses.
+
 **Staff-Assisted Booking (Rezerwacja przygotowana przez obsługę)**:
 A Booking prepared by the owner or assigned staff and confirmed when the Renter pays through a private payment link.
 
