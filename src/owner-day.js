@@ -22,7 +22,7 @@ function bySchedule(left, right) {
     || left.bookingId.localeCompare(right.bookingId);
 }
 
-export function openOwnerDay({ management, bookingsFor, now }) {
+export function openOwnerDay({ management, bookingsFor, activeRefundCasesFor, now }) {
   return function ownerDay(actor, shopId, requestedDate) {
     if (actor.role !== 'owner') throw new OperationError(403, 'Brak uprawnień do panelu właściciela.');
     const selectedShop = shopId ?? management.shops(actor)[0]?.id ?? null;
@@ -79,6 +79,9 @@ export function openOwnerDay({ management, bookingsFor, now }) {
 
     operations.sort(bySchedule);
     const attention = overdueOperations.sort(bySchedule).map((operation) => ({ kind: 'overdue-operation', operation }));
+    if (selectedShop !== null) {
+      for (const refundCase of activeRefundCasesFor(selectedShop)) attention.push({ kind: 'refund-case', refundCase });
+    }
     return { date, today, calendar: { minDate, maxDate }, shopId: selectedShop, counts, operations, attention };
   };
 }

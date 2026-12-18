@@ -17,7 +17,7 @@ export async function refundHistory(app, booking) {
   return (await app.request('/api/staff/bookings/' + booking.id + '/refunds', { headers: staff })).body;
 }
 
-export async function stripeHarness(t, { assisted = false, databasePath } = {}) {
+export async function stripeHarness(t, { assisted = false, databasePath, operatorActor } = {}) {
   let elapsed = 0;
   const calls = [];
   let session;
@@ -58,7 +58,7 @@ export async function stripeHarness(t, { assisted = false, databasePath } = {}) 
       return Response.json(session);
     },
   };
-  const app = await startTestApp(t, { stripe, date, allowSimulatedRefunds: true, operatorToken: 'refund-operator-test', ...(databasePath && { databasePath }) });
+  const app = await startTestApp(t, { stripe, date, allowSimulatedRefunds: true, operatorToken: 'refund-operator-test', operatorActor, ...(databasePath && { databasePath }) });
   function notify(change = {}, owner = account, signature, event = {}) {
     const body = { account: owner, type: 'checkout.session.completed', livemode: false, ...event,
       data: { object: { ...session, payment_status: 'paid', payment_intent: 'pi_demo', ...change } } };
@@ -74,8 +74,8 @@ export async function stripeHarness(t, { assisted = false, databasePath } = {}) 
   }
 }
 
-export async function stripeFixture(t, assisted = false, databasePath, { hourlyRate = 10000, accessoryRate, language = 'pl' } = {}) {
-  const { app, notify, calls, stripe, refundStatuses, advance, settle, network } = await stripeHarness(t, { assisted, databasePath });
+export async function stripeFixture(t, assisted = false, databasePath, { hourlyRate = 10000, accessoryRate, language = 'pl', operatorActor } = {}) {
+  const { app, notify, calls, stripe, refundStatuses, advance, settle, network } = await stripeHarness(t, { assisted, databasePath, operatorActor });
   const shop = '/api/staff/shops/warszawa-demo';
   await post(app, shop + '/catalog', { id: 'rower-turystyczny', kind: 'bike', name: 'Rower turystyczny',
     hourlyRate, dayRate: null, fullDayRate: null }, staff);

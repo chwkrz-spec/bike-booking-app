@@ -195,6 +195,7 @@ test('Płatności liczą siedem polskich dni i uwzględniają realizację zwrotu
   assert.deepEqual(await summary(''), {
     shopId: 'warszawa-demo', period: { from: '2027-01-15', to: '2027-01-21' },
     finances: { collected: 4000, refunded: 0, currency: 'PLN' },
+    refundCases: [],
   });
   app.advance(1);
   const cancel = await post(app, '/api/staff/bookings/' + older.id + '/cancel', {}, owner);
@@ -202,6 +203,7 @@ test('Płatności liczą siedem polskich dni i uwzględniają realizację zwrotu
   assert.deepEqual(await summary('?shopId=warszawa-demo&date=2027-01-17&from=2027-01-17'), {
     shopId: 'warszawa-demo', period: { from: '2027-01-16', to: '2027-01-22' },
     finances: { collected: 2000, refunded: 2000, currency: 'PLN' },
+    refundCases: [],
   });
 
   const other = await post(app, '/api/staff/shops', { name: 'Drugi punkt' }, owner);

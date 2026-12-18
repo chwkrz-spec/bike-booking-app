@@ -31,6 +31,7 @@
           <a href="/staff/owner-dashboard">Wyniki Partnera</a>
           <a href="/staff/owner-staff" id="day-members-link">Pracownicy</a>
           <a href="/staff?view=operations">Rezerwacje punktu</a>
+          <a data-shop-settings="overview" hidden>Ustawienia</a>
         </nav>
         <div class="session-bar">
           <span id="session-identity"></span>
@@ -70,7 +71,12 @@
         </form>
       </dialog>
       <div id="day-schedule" hidden>
-        <p><a id="day-new-booking" class="ghost-btn">Nowa rezerwacja</a></p>
+        <nav class="day-navigation" aria-label="Działania wybranego punktu">
+          <a id="day-new-booking" class="ghost-btn">Nowa rezerwacja</a>
+          <a data-shop-settings="hours" class="ghost-btn">Godziny otwarcia</a>
+          <a data-shop-settings="stock" class="ghost-btn">Pula online</a>
+          <a data-shop-settings="rules" class="ghost-btn">Reguły rezerwacji</a>
+        </nav>
         <div class="day-counts">
           <div class="day-card" role="group" aria-labelledby="planned-pickups-label">
             <span id="planned-pickups-label">Planowane odbiory</span><strong id="planned-pickups"></strong>

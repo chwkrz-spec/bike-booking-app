@@ -41,7 +41,7 @@ export function openPaymentFinances(db, refunds) {
   };
 }
 
-export function openOwnerPayments({ management, paymentFinances, now }) {
+export function openOwnerPayments({ management, paymentFinances, activeRefundCasesFor, now }) {
   return function ownerPayments(actor, requestedShopId) {
     if (actor.role !== 'owner') throw new OperationError(403, 'Brak uprawnień do panelu właściciela.');
     const shopId = requestedShopId ?? management.shops(actor)[0]?.id ?? null;
@@ -50,6 +50,7 @@ export function openOwnerPayments({ management, paymentFinances, now }) {
     const finances = shopId === null
       ? { collected: 0, refunded: 0, currency: 'PLN' }
       : paymentFinances(shopId, warsawDateFilter(period));
-    return { shopId, period, finances };
+    const refundCases = shopId === null ? [] : activeRefundCasesFor(shopId);
+    return { shopId, period, finances, refundCases };
   };
 }
