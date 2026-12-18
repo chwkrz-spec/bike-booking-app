@@ -26,6 +26,16 @@
       <span id="session-identity"></span>
       <button id="logout-button" type="button" class="ghost-btn">Wyloguj</button>
     </div>
+    <p class="error" id="refund-case-error" role="alert" hidden></p>
+    <section class="booking-card" id="refund-case-detail" aria-labelledby="refund-case-title" hidden>
+      <h2 id="refund-case-title" tabindex="-1">Sprawa zwrotu środków</h2>
+      <a href="/staff?view=operations">Wróć do spraw zwrotów</a>
+      <div id="refund-case-content"></div>
+    </section>
+    <section class="booking-card" id="refund-cases" aria-labelledby="refund-cases-title" hidden>
+      <h2 id="refund-cases-title">Sprawy zwrotu środków</h2>
+      <ul id="refund-case-list"></ul>
+    </section>
     <section class="booking-card" id="bookings-card" aria-labelledby="page-title" hidden>
       <h1 id="page-title">Rezerwacje punktu</h1>
       <a href="/staff/owner-day" id="owner-day-link" hidden>Plan dnia</a>

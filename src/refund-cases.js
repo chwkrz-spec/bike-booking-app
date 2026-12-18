@@ -54,8 +54,9 @@ export function openRefundCases(db, attemptsForObligation) {
     JOIN shops shop ON shop.id = checkout.shop_id
     LEFT JOIN bookings booking ON booking.payment_id = payment.id
   `;
-  const list = db.prepare(projection + ' ORDER BY cases.opened_at DESC, cases.id');
-  const find = db.prepare(projection + ' WHERE cases.id = ?');
+  const shopScope = '($shopIds IS NULL OR checkout.shop_id IN (SELECT value FROM json_each($shopIds)))';
+  const list = db.prepare(projection + ` WHERE ${shopScope} ORDER BY cases.opened_at DESC, cases.id`);
+  const find = db.prepare(projection + ` WHERE cases.id = $id AND ${shopScope}`);
   const close = db.prepare("UPDATE refund_cases SET status = 'closed' WHERE id = ? AND status <> 'closed'");
 
   const updateStatus = db.prepare('UPDATE refund_cases SET status = ? WHERE id = ?');
@@ -68,23 +69,25 @@ export function openRefundCases(db, attemptsForObligation) {
     FROM refund_case_operator_events WHERE case_id = ? ORDER BY sequence
   `);
 
-  function requireCase(id) {
-    const row = find.get(id);
+  function requireCase(id, shopIds = null) {
+    const row = find.get({ id, shopIds: shopIds === null ? null : JSON.stringify(shopIds) });
     if (!row) throw new OperationError(404, 'Nie znaleziono sprawy zwrotu środków.');
     return row;
   }
 
-  function detail(id) {
-    const row = requireCase(id);
+  function detail(id, shopIds = null) {
+    const row = requireCase(id, shopIds);
     const attempts = attemptsForObligation(row.id, row.payment_id);
     const remaining = remainingAmount(row, attempts);
     let financialStatus = attempts.some(attempt => attempt.status === 'pending') ? 'pending' : 'failed';
     if (remaining === 0) financialStatus = 'completed';
+    const result = { ...summary(row, remaining), financialStatus, attempts };
+    if (shopIds !== null) return result;
     const timeline = events.all(id).map(({ type, actor, created_at, verification, evidence, reason }) => ({
       type, actor, createdAt: new Date(created_at).toISOString(),
       ...(verification && { verification, evidence, reason }),
     }));
-    return { ...summary(row, remaining), financialStatus, attempts, timeline };
+    return { ...result, timeline };
   }
 
   function changeStatus(id, status, event, actor, time, verification = null, evidence = null, reason = null) {
@@ -112,7 +115,7 @@ export function openRefundCases(db, attemptsForObligation) {
   }
 
   function refreshSettlement(id) {
-    const row = find.get(id);
+    const row = find.get({ id, shopIds: null });
     if (row && remainingAmount(row, attemptsForObligation(id, row.payment_id)) === 0) close.run(id);
   }
 
@@ -122,8 +125,9 @@ export function openRefundCases(db, attemptsForObligation) {
       refreshSettlement(obligationId);
     },
     refreshSettlement,
-    list() {
-      return list.all().map(row => summary(row, remainingAmount(row, attemptsForObligation(row.id, row.payment_id))));
+    list(shopIds = null) {
+      const rows = list.all({ shopIds: shopIds === null ? null : JSON.stringify(shopIds) });
+      return rows.map(row => summary(row, remainingAmount(row, attemptsForObligation(row.id, row.payment_id))));
     },
     detail,
     startReview(id, actor, time) {
