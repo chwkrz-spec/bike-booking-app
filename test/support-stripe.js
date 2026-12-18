@@ -4,6 +4,7 @@ import { staffAuthorization, startTestApp } from './support.js';
 
 export const staff = { Authorization: staffAuthorization };
 export const account = 'acct_test';
+export const operator = { Authorization: 'Bearer refund-operator-test' };
 export const secret = 'whsec_fixture';
 export const date = '2027-01-15T13:03:00.000Z';
 export const post = (app, path, body, headers) => app.request(path, { method: 'POST', body, headers });
@@ -57,7 +58,7 @@ export async function stripeHarness(t, { assisted = false, databasePath } = {}) 
       return Response.json(session);
     },
   };
-  const app = await startTestApp(t, { stripe, date, allowSimulatedRefunds: true, ...(databasePath && { databasePath }) });
+  const app = await startTestApp(t, { stripe, date, allowSimulatedRefunds: true, operatorToken: 'refund-operator-test', ...(databasePath && { databasePath }) });
   function notify(change = {}, owner = account, signature, event = {}) {
     const body = { account: owner, type: 'checkout.session.completed', livemode: false, ...event,
       data: { object: { ...session, payment_status: 'paid', payment_intent: 'pi_demo', ...change } } };

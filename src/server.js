@@ -209,6 +209,13 @@ export function createApp({
         if (!operatorToken || supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) {
           return json(response, 401, { error: 'Wymagane logowanie operatora.' });
         }
+        if (path === '/api/operator/refund-cases' && method === 'GET') {
+          return json(response, 200, booking.refundCases.list());
+        }
+        const refundCase = path.match(/^\/api\/operator\/refund-cases\/([\w-]+)$/);
+        if (refundCase && method === 'GET') {
+          return json(response, 200, booking.refundCases.detail(refundCase[1]));
+        }
         if (path === '/api/operator/audit-log' && method === 'GET') {
           return json(response, 200, booking.queryAuditLog({
             partnerId: url.searchParams.get('partnerId') ?? undefined,

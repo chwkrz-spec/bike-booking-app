@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { date, post, staff, staffBookings, stripeFixture } from './support-stripe.js';
+import { operator, date, post, staff, staffBookings, stripeFixture } from './support-stripe.js';
 
 for (const assisted of [false, true]) {
   const channel = assisted ? 'Link obsługi' : 'Widżet';
@@ -115,4 +115,40 @@ test('Odrzucony zwrot po spóźnionej wpłacie jest widoczny dla obsługi i osob
   const { body: [refund] } = await app.request(route, { headers: staff });
   assert.equal(refund.status, 'failed');
   assert.equal(refund.amount, 10000);
+});
+
+test('Operator odczytuje jedną sprawę po nieudanym zwrocie płatności bez rezerwacji', async t => {
+  const { app, selection, advance, notify, id, network } = await stripeFixture(t);
+  const registry = '/api/operator/refund-cases';
+  const read = path => app.request(path, { headers: operator });
+  assert.equal((await app.request(registry, { headers: staff })).status, 401);
+
+  advance((Date.parse(selection.slotId) - Date.parse(date)) / 60000);
+  assert.equal((await notify()).status, 200);
+  assert.deepEqual(await read(registry), { status: 200, body: [] });
+
+  network.rejectRefund = true;
+  await app.server.flushPayments();
+  const result = await read(registry);
+  assert.equal(result.status, 200);
+  assert.equal(result.body.length, 1);
+  const [entry] = result.body;
+  const detail = await read(registry + '/' + entry.id);
+  assert.equal(detail.status, 200);
+  assert.equal(detail.body.paymentId, id);
+  assert.equal(detail.body.bookingId, undefined);
+  assert.equal(detail.body.shopId, selection.shopId);
+  assert.equal(detail.body.amount, 10000);
+  assert.equal(detail.body.status, 'open');
+  assert.equal(detail.body.financialStatus, 'failed');
+  assert.deepEqual(detail.body.attempts.map(({ amount, status }) => ({ amount, status })), [
+    { amount: 10000, status: 'failed' },
+  ]);
+  assert.equal((await app.request(registry + '/' + entry.id, { headers: staff })).status, 401);
+  assert.equal((await read(registry + '/unknown')).status, 404);
+
+  assert.equal((await notify()).status, 200);
+  await app.server.flushPayments();
+  assert.deepEqual(await read(registry), result);
+  assert.deepEqual(await read(registry + '/' + entry.id), detail);
 });

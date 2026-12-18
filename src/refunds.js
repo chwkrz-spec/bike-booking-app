@@ -1,5 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { OperationError } from './operation-error.js';
+import { openRefundCases } from './refund-cases.js';
+
+const failedRefundCoveragePrefix = 'partner-cancellation-after-failure:';
+
+export function failedRefundCoverageKey(refundId) {
+  return failedRefundCoveragePrefix + refundId;
+}
 
 export function commission(amount) {
   return Math.round(amount / 20);
@@ -58,11 +65,27 @@ export function openRefunds(db) {
   const saveResolution = db.prepare('INSERT INTO refund_resolutions VALUES (?, ?, ?)');
   const save = db.prepare('INSERT INTO refund_requests VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
 
+  const obligationAttempts = db.prepare(projection + `
+    WHERE request.payment_id = ? AND (request.id = ? OR request.request_key = ?)
+    ORDER BY request.rowid
+  `);
+  const cases = openRefundCases(db, (id, paymentId) =>
+    obligationAttempts.all(paymentId, id, failedRefundCoverageKey(id)).map(describe));
+
+  function recordFailure(row) {
+    // Cancellation coverage fulfills the original pickup amendment obligation.
+    const sourceId = row.request_key.startsWith(failedRefundCoveragePrefix)
+      ? row.request_key.slice(failedRefundCoveragePrefix.length)
+      : row.id;
+    cases.recordFailure(sourceId, row.resolved_at ?? row.requested_at);
+  }
+
   function activeRefunds(paymentId) {
     return list.all(paymentId).filter(({ effective_status }) => effective_status !== 'failed');
   }
 
   return {
+    cases,
     remaining(paymentId, total) {
       return total - activeRefunds(paymentId).reduce((sum, entry) => sum + entry.amount, 0);
     },
@@ -75,7 +98,9 @@ export function openRefunds(db) {
         throw new OperationError(409, 'Zwrot ma już inny wynik.');
       }
       if (row.effective_status === 'pending') saveResolution.run(id, status, time);
-      return describe(byId.get(id));
+      const resolved = byId.get(id);
+      if (resolved.effective_status === 'failed') recordFailure(resolved);
+      return describe(resolved);
     },
     getByKey(paymentId, key) {
       const row = find.get(paymentId, key);
@@ -103,7 +128,9 @@ export function openRefunds(db) {
       const platformDebit = Math.max(0, cumulativeDebit - previousDebit);
       save.run(id, payment.id, key, amount, payment.total, originalCommission, platformDebit,
         reason, time, payment.provider === 'stripe' ? 'pending' : status, approvedBy ?? null, details === undefined ? null : JSON.stringify(details));
-      return describe(find.get(payment.id, key));
+      const created = find.get(payment.id, key);
+      if (created.effective_status === 'failed') recordFailure(created);
+      return describe(created);
     },
   };
 }

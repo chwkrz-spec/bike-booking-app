@@ -183,7 +183,8 @@ test('Po zamianie roweru przy odbiorze zwrot nadal odnosi się do pierwotnie op�
 });
 
 test('Anulowanie przez Partnera uzupełnia pełny zwrot po odrzuceniu oczekującego zwrotu przy odbiorze', async (t) => {
-  const app = await startTestApp(t, { date: '2027-01-16T08:00:00.000Z', allowSimulatedRefunds: true });
+  const operatorToken = 'refund-operator-test';
+  const app = await startTestApp(t, { date: '2027-01-16T08:00:00.000Z', allowSimulatedRefunds: true, operatorToken });
   await configure(app, allDay, { hourlyRate: 2_000, dayRate: null, fullDayRate: 10_000 });
   const booking = await book(app, twoBikes);
   app.advance(60);
@@ -206,6 +207,12 @@ test('Anulowanie przez Partnera uzupełnia pełny zwrot po odrzuceniu oczekując
     post(app, resolvePath, { status: 'failed' }), post(app, resolvePath, { status: 'failed' }),
   ]);
   assert.deepEqual(resolutions.map(({ body }) => body.status), ['failed', 'failed']);
+  const registry = await app.request('/api/operator/refund-cases', { headers: { Authorization: 'Bearer ' + operatorToken } });
+  assert.equal(registry.status, 200);
+  assert.deepEqual(registry.body.map(({ bookingId, amount }) => ({ bookingId, amount })), [
+    { bookingId: booking.bookingId, amount: 24_000 },
+  ]);
+
 
   const { body: history } = await app.request(historyPath(booking.bookingId), { headers: owner });
   assert.deepEqual(history.map(({ reason, status, amount }) => [reason, status, amount]), [

@@ -829,6 +829,7 @@ export function openBooking({
   }
 
   return {
+    refundCases: refunds.cases,
     ownerDashboard: (actor, filters) => transaction(() => ownerDashboard(actor, filters), { readOnly: true }),
     management,
     cancellationPolicy: (actor, input) => transaction(() => policies.settings(actor, input)),
