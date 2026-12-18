@@ -197,6 +197,7 @@ export function substitutionControls(booking, stock, saves, refreshShop) {
     const summary = document.createElement('summary');
     summary.textContent = 'Uzgodnij zamiennik';
     const form = document.createElement('form');
+    form.dataset.revision = booking.substitutionRevision;
     const id = booking.id + '-' + item.itemId;
     const label = document.createElement('label');
     const select = document.createElement('select');

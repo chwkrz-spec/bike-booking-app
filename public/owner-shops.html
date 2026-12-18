@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Punkty wypożyczalni</title>
+  <link rel="stylesheet" href="/assets/styles.css">
+  <link rel="stylesheet" href="/assets/owner-day.css">
+  <script type="module" src="/assets/owner-shops.js"></script>
+</head>
+<body class="owner-day">
+  <main class="day-layout">
+    <section class="booking-card" id="login-card" aria-labelledby="login-title" hidden>
+      <h1 id="login-title">Logowanie do panelu</h1>
+      <p id="login-error" class="error" role="alert" hidden></p>
+      <form id="login-form">
+        <label for="login-partner">Identyfikator wypożyczalni</label>
+        <input id="login-partner" name="partnerId" required maxlength="50" autocomplete="organization">
+        <label for="login-username">Login</label>
+        <input id="login-username" name="username" required maxlength="50" autocomplete="username">
+        <label for="login-password">Hasło</label>
+        <input id="login-password" name="password" type="password" required maxlength="128" autocomplete="current-password">
+        <button type="submit">Zaloguj</button>
+      </form>
+    </section>
+    <div id="shops-view" hidden>
+      <header class="day-header">
+        <nav aria-label="Menu właściciela">
+          <a href="/staff/owner-day">Plan dnia</a>
+          <a href="/staff/owner-shops" aria-current="page">Punkty</a>
+          <a href="/staff/owner-payments">Płatności</a>
+          <a href="/staff/owner-dashboard">Wyniki Partnera</a>
+          <a href="/staff/owner-staff">Pracownicy</a>
+          <a href="/staff?view=operations">Rezerwacje punktu</a>
+        </nav>
+        <div class="session-bar">
+          <span id="session-identity"></span>
+          <button id="logout-button" type="button" class="ghost-btn">Wyloguj</button>
+        </div>
+      </header>
+      <div class="day-heading">
+        <div>
+          <h1>Punkty wypożyczalni</h1>
+          <p><time id="shops-date"></time></p>
+        </div>
+      </div>
+      <p id="shops-empty" hidden>Brak punktów wypożyczalni.</p>
+      <div id="shops-list" class="shops-grid"></div>
+    </div>
+    <p id="error" class="error" role="alert" hidden></p>
+    <template id="shop-card">
+      <section class="day-card">
+        <h2></h2>
+        <div class="shop-metrics">
+          <div role="group" aria-label="Godziny otwarcia dzisiaj">
+            <span>Godziny otwarcia dzisiaj</span><strong data-metric="hours"></strong>
+          </div>
+          <div role="group" aria-label="Rowery w puli online">
+            <span>Rowery w puli online</span><strong data-metric="bikes"></strong>
+          </div>
+          <div role="group" aria-label="Otwarte odbiory">
+            <span>Otwarte odbiory</span><strong data-metric="pickups"></strong>
+          </div>
+          <div role="group" aria-label="Otwarte przyjęcia">
+            <span>Otwarte przyjęcia</span><strong data-metric="returns"></strong>
+          </div>
+          <div role="group" aria-label="Przedpłaty z ostatnich 7 dni">
+            <span>Przedpłaty z ostatnich 7 dni</span><strong data-metric="prepayments"></strong>
+          </div>
+        </div>
+        <div class="day-navigation">
+          <a data-day class="ghost-btn">Otwórz dzień</a>
+          <a data-payments class="ghost-btn">Płatności</a>
+          <a data-setting="hours" class="ghost-btn">Godziny otwarcia</a>
+          <a data-setting="stock" class="ghost-btn">Pula online</a>
+          <a data-setting="rules" class="ghost-btn">Reguły rezerwacji</a>
+          <a data-setting="overview" class="ghost-btn">Ustawienia</a>
+        </div>
+      </section>
+    </template>
+  </main>
+</body>
+</html>

@@ -73,6 +73,7 @@ function enforceStaffCsrf(request, { canonicalOrigin, allowBasicCompatibility = 
 const staffPages = new Map([
   ['/staff', 'staff.html'],
   ['/staff/owner-day', 'owner-day.html'],
+  ['/staff/owner-shops', 'owner-shops.html'],
   ['/staff/owner-staff', 'staff.html'],
   ['/staff/owner-payments', 'owner-payments.html'],
   ['/staff/owner-dashboard', 'owner-dashboard.html'],
@@ -92,6 +93,7 @@ const assets = new Map([
   ['/assets/payment.js', ['payment.js', 'text/javascript']],
   ['/assets/booking.js', ['booking.js', 'text/javascript']],
   ['/assets/owner-day.js', ['owner-day.js', 'text/javascript']],
+  ['/assets/owner-shops.js', ['owner-shops.js', 'text/javascript']],
   ['/assets/owner-payments.js', ['owner-payments.js', 'text/javascript']],
   ['/assets/owner-day.css', ['owner-day.css', 'text/css']],
   ['/assets/staff.js', ['staff.js', 'text/javascript']],
@@ -342,6 +344,9 @@ export function createApp({
         }
         if (path === '/api/staff/session' && method === 'GET') {
           return json(response, 200, { partnerId: actor.partnerId, username: actor.username, role: actor.role });
+        }
+        if (path === '/api/staff/owner-shops' && method === 'GET') {
+          return json(response, 200, booking.ownerShops(actor));
         }
         if (path === '/api/staff/owner-day' && method === 'GET') {
           return json(response, 200, booking.ownerDay(actor, url.searchParams.get('shopId'), url.searchParams.get('date')));

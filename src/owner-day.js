@@ -1,3 +1,5 @@
+import { openingHoursAt } from './booking-calendar.js';
+import { warsawDateFilter, weeklyPaymentPeriod } from './owner-payments.js';
 import { OperationError } from './operation-error.js';
 
 const dateFormat = new Intl.DateTimeFormat('en-CA', {
@@ -22,6 +24,55 @@ function bySchedule(left, right) {
     || left.bookingId.localeCompare(right.bookingId);
 }
 
+function operationsFor(booking, time) {
+  const { status, pickupAt, returnAt, pickedUpAt, returnedAt } = booking;
+  return [
+    { type: 'pickup', scheduledAt: pickupAt, performedAt: pickedUpAt,
+      status: operationStatus(status, pickedUpAt, pickupAt, time, false) },
+    { type: 'return', scheduledAt: returnAt, performedAt: returnedAt,
+      status: operationStatus(status, returnedAt, returnAt, time, pickedUpAt === null) },
+  ];
+}
+
+function dayCounts(operations) {
+  const counts = { plannedPickups: 0, plannedReturns: 0, latePickups: 0, lateReturns: 0 };
+  for (const { type, status } of operations) {
+    if (status === 'planned' || status === 'late') {
+      counts[status + (type === 'pickup' ? 'Pickups' : 'Returns')]++;
+    }
+  }
+  return counts;
+}
+
+function onlineBikes(management, shopId) {
+  return management.inventory(shopId)
+    .filter(({ kind }) => kind === 'bike')
+    .reduce((total, { quantity }) => total + quantity, 0);
+}
+
+export function openOwnerShops({ management, bookingsFor, paymentFinances, now }) {
+  return function ownerShops(actor) {
+    if (actor.role !== 'owner') throw new OperationError(403, 'Brak uprawnień do panelu właściciela.');
+    const time = now();
+    const period = weeklyPaymentPeriod(time);
+    const inPaymentPeriod = warsawDateFilter(period);
+    const shops = management.shops(actor).map(({ id, name }) => {
+      const operations = bookingsFor(id).flatMap((booking) => operationsFor(booking, time))
+        .filter(({ scheduledAt }) => dateFormat.format(scheduledAt) === period.to);
+      const { plannedPickups, latePickups, plannedReturns, lateReturns } = dayCounts(operations);
+      const { collected, currency } = paymentFinances(id, inPaymentPeriod);
+      return {
+        id, name, hours: openingHoursAt(management.settings(actor, id), time),
+        openPickups: plannedPickups + latePickups,
+        openReturns: plannedReturns + lateReturns,
+        onlineBikes: onlineBikes(management, id),
+        prepayments: { amount: collected, currency },
+      };
+    });
+    return { today: period.to, shops };
+  };
+}
+
 export function openOwnerDay({ management, bookingsFor, activeRefundCasesFor, now }) {
   return function ownerDay(actor, shopId, requestedDate) {
     if (actor.role !== 'owner') throw new OperationError(403, 'Brak uprawnień do panelu właściciela.');
@@ -43,21 +94,15 @@ export function openOwnerDay({ management, bookingsFor, activeRefundCasesFor, no
     const minDate = bookings.length ? dateFormat.format(firstPickup) : null;
     const maxDate = bookings.length ? dateFormat.format(lastReturn) : null;
     const date = minDate && requestedDate >= minDate && requestedDate <= maxDate ? requestedDate : today;
-    const counts = { plannedPickups: 0, plannedReturns: 0, latePickups: 0, lateReturns: 0 };
     const operations = [];
     const overdueOperations = [];
     const atRiskBookings = [];
 
     for (const booking of bookings) {
-      const { id, status: bookingStatus, pickupAt, returnAt, pickedUpAt, returnedAt, items, renter, atRiskItems } = booking;
-      const pickupDate = dateFormat.format(pickupAt);
-      const returnDate = dateFormat.format(returnAt);
+      const { id, items, renter, atRiskItems } = booking;
       let history;
-      for (const [type, scheduledDate, scheduledAt, performedAt, awaitingPickup] of [
-        ['pickup', pickupDate, pickupAt, pickedUpAt, false],
-        ['return', returnDate, returnAt, returnedAt, pickedUpAt === null],
-      ]) {
-        const status = operationStatus(bookingStatus, performedAt, scheduledAt, time, awaitingPickup);
+      for (const { type, scheduledAt, performedAt, status } of operationsFor(booking, time)) {
+        const scheduledDate = dateFormat.format(scheduledAt);
         const isAtRisk = type === 'pickup' && atRiskItems.length > 0;
         if (scheduledDate !== date && status !== 'late' && !isAtRisk) continue;
 
@@ -71,12 +116,7 @@ export function openOwnerDay({ management, bookingsFor, activeRefundCasesFor, no
         };
         if (status === 'late') overdueOperations.push(operation);
         if (isAtRisk) atRiskBookings.push({ kind: 'at-risk-booking', operation, atRiskItems });
-        if (scheduledDate === date) {
-          operations.push(operation);
-          if (status === 'planned' || status === 'late') {
-            counts[status + (type === 'pickup' ? 'Pickups' : 'Returns')]++;
-          }
-        }
+        if (scheduledDate === date) operations.push(operation);
       }
     }
 
@@ -86,6 +126,11 @@ export function openOwnerDay({ management, bookingsFor, activeRefundCasesFor, no
     if (selectedShop !== null) {
       for (const refundCase of activeRefundCasesFor(selectedShop)) attention.push({ kind: 'refund-case', refundCase });
     }
-    return { date, today, calendar: { minDate, maxDate }, shopId: selectedShop, counts, operations, attention };
+    return {
+      date, today, calendar: { minDate, maxDate }, shopId: selectedShop,
+      counts: dayCounts(operations),
+      onlineBikes: selectedShop === null ? 0 : onlineBikes(management, selectedShop),
+      operations, attention,
+    };
   };
 }

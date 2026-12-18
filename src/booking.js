@@ -1,4 +1,4 @@
-import { openOwnerDay } from './owner-day.js';
+import { openOwnerDay, openOwnerShops } from './owner-day.js';
 import { openEmailOutbox } from './email-delivery.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
@@ -805,25 +805,25 @@ export function openBooking({
     }),
   });
 
-  const ownerDay = openOwnerDay({
-    management, activeRefundCasesFor, now,
-    bookingsFor: (shopId, time) => {
-      let stock;
-      return listBookings.all(shopId).map((saved) => {
-        const row = amendedBooking(saved);
-        const atRiskItems = row.status === 'confirmed' && row.pickup_at > time && !row.assigned_items
-          ? riskItems(row, time, stock ??= confirmedStock(shopId, time)) : [];
-        return {
-          id: row.booking_id, status: row.status, pickupAt: row.pickup_at, returnAt: row.return_at,
-          pickedUpAt: row.assigned_at, returnedAt: row.returned_at, atRiskItems,
-          closedAt: () => cancellations.recordedAt(row.booking_id),
-          scheduleHistory: () => row.amendment_revision ? amendments.scheduleHistory(saved) : null,
-          renter: { email: row.email || null, phone: row.phone || null },
-          items: allocatedItems(row).map(({ kind, name, quantity }) => ({ kind, name, quantity })),
-        };
-      });
-    },
-  });
+  function ownerDayBookings(shopId, time) {
+    let stock;
+    return listBookings.all(shopId).map((saved) => {
+      const row = amendedBooking(saved);
+      const atRiskItems = time !== undefined && row.pickup_at > time && row.status === 'confirmed' && !row.assigned_items
+        ? riskItems(row, time, stock ??= confirmedStock(shopId, time)) : [];
+      return {
+        id: row.booking_id, status: row.status, pickupAt: row.pickup_at, returnAt: row.return_at,
+        pickedUpAt: row.assigned_at, returnedAt: row.returned_at, atRiskItems,
+        closedAt: () => cancellations.recordedAt(row.booking_id),
+        scheduleHistory: () => row.amendment_revision ? amendments.scheduleHistory(saved) : null,
+        renter: { email: row.email || null, phone: row.phone || null },
+        items: allocatedItems(row).map(({ kind, name, quantity }) => ({ kind, name, quantity })),
+      };
+    });
+  }
+
+  const ownerDay = openOwnerDay({ management, activeRefundCasesFor, now, bookingsFor: ownerDayBookings });
+  const ownerShops = openOwnerShops({ management, paymentFinances, now, bookingsFor: ownerDayBookings });
 
   function startPaymentForCheckout(id, input) {
     const time = now();
@@ -864,6 +864,7 @@ export function openBooking({
 
   return {
     ownerDay: (actor, shopId, date) => transaction(() => ownerDay(actor, shopId, date), { readOnly: true }),
+    ownerShops: (actor) => transaction(() => ownerShops(actor), { readOnly: true }),
     refundCases: refunds.cases,
     ownerPayments: (actor, shopId) => transaction(() => ownerPayments(actor, shopId), { readOnly: true }),
     ownerDashboard: (actor, filters) => transaction(() => ownerDashboard(actor, filters), { readOnly: true }),

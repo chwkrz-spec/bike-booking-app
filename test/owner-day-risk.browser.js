@@ -40,6 +40,7 @@ test('Właściciel widzi braki jednej przyszłej rezerwacji i zapisuje uzgodnion
     httpCredentials: { username: 'obsluga', password: 'showcase-credentials' },
   });
   owner.setDefaultTimeout(4000);
+  await owner.clock.install();
   await owner.goto(app.origin + '/staff');
   const nextDay = owner.getByRole('button', { name: 'Następny dzień' });
   await nextDay.click();
@@ -58,7 +59,14 @@ test('Właściciel widzi braki jednej przyszłej rezerwacji i zapisuje uzgodnion
   await details.getByText('+48 500 123 456').waitFor();
   const replacement = details.locator('details').filter({ has: owner.locator('option[value=rower-dzieciecy]') });
   await replacement.getByText('Uzgodnij zamiennik', { exact: true }).click();
-  await replacement.getByLabel('Zamiennik').selectOption('rower-dzieciecy');
+  const bikeSelect = replacement.getByLabel('Zamiennik');
+  await bikeSelect.selectOption('rower-dzieciecy');
+  await bikeSelect.focus();
+  await Promise.all([
+    owner.waitForResponse((response) => response.url().endsWith(stockPath) && response.ok()),
+    owner.clock.fastForward(60_000),
+  ]);
+  assert.equal(await bikeSelect.evaluate((select) => select === document.activeElement), true);
   owner.once('dialog', (confirmation) => confirmation.accept());
   await replacement.getByRole('button', { name: 'Zapisz uzgodniony zamiennik' }).click();
   await details.getByText('Zapisano uzgodniony zamiennik.').waitFor();
