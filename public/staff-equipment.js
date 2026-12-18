@@ -153,6 +153,19 @@ export function equipmentReturnControl(booking, saves, { refreshShop, ownerDay =
   return form;
 }
 
+export function noShowControl(booking, saves, refreshShop) {
+  if (!booking.canMarkNoShow) return null;
+  const form = document.createElement('form');
+  submit(form, 'Oznacz nieodebranie sprzętu');
+  saves(form, async () => {
+    if (!window.confirm('Czy sprzęt z rezerwacji pozostał nieodebrany? Rezerwacja zostanie zamknięta bez zwrotu przedpłaty.')) return;
+    await request('/api/staff/shops/' + booking.shopId + '/bookings/' + booking.id + '/no-show', {});
+    await refreshShop?.();
+    return 'Zapisano nieodebranie sprzętu.';
+  });
+  return form;
+}
+
 export function equipmentOperations(booking, stock, saves, refreshShop) {
   const controls = document.createDocumentFragment();
   const path = '/api/staff/shops/' + booking.shopId + '/bookings/' + booking.id;
@@ -161,25 +174,12 @@ export function equipmentOperations(booking, stock, saves, refreshShop) {
     paragraph.textContent = text;
     controls.append(paragraph);
   };
-  const action = (label, endpoint, confirmation, success) => {
-    const form = document.createElement('form');
-    submit(form, label);
-    saves(form, async () => {
-      if (!window.confirm(confirmation)) return;
-      await request(path + endpoint, {});
-      await refreshShop();
-      return success;
-    });
-    controls.append(form);
-  };
-
   if (booking.overdue) notice('Sprzęt po terminie zwrotu');
   if (booking.equipmentReturn) notice('Sprzęt zwrócony · ' + formatInstant(booking.equipmentReturn.returnedAt));
   const equipmentReturn = equipmentReturnControl(booking, saves, { refreshShop });
   if (equipmentReturn) controls.append(equipmentReturn);
-  if (booking.canMarkNoShow) {
-    action('Oznacz No-Show', '/no-show', 'Czy klient nie odebrał sprzętu? Rezerwacja zostanie zamknięta bez zwrotu przedpłaty.', 'Oznaczono No-Show.');
-  }
+  const noShow = noShowControl(booking, saves, refreshShop);
+  if (noShow) controls.append(noShow);
 
   for (const risk of booking.atRiskItems) {
     notice('Zagrożona rezerwacja · ' + risk.name + ' · brakuje ' + risk.shortBy + ' szt.');

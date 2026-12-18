@@ -1,5 +1,5 @@
 import { bindStaffAuth, formatTimeOnly, get, request, showError, warsawDateKey } from './common.js';
-import { equipmentReturnControl, pickupControls } from './staff-equipment.js';
+import { equipmentReturnControl, noShowControl, pickupControls } from './staff-equipment.js';
 
 const dateFormat = new Intl.DateTimeFormat('pl-PL', {
   timeZone: 'Europe/Warsaw', weekday: 'long', year: 'numeric', month: 'long', day: 'numeric',
@@ -151,6 +151,8 @@ function renderBookingControls(operation, booking, saves) {
   if (operation.type === 'pickup') {
     const pickup = pickupControls(booking, saves);
     if (pickup) detailActions.append(pickup);
+    const noShow = noShowControl(booking, saves);
+    if (noShow) detailActions.append(noShow);
   }
   if (operation.type === 'return') {
     const equipmentReturn = equipmentReturnControl(booking, saves, { ownerDay: true });
@@ -196,7 +198,7 @@ function saves(form, action, context, operation) {
       const matchesOperation = (entry) => entry?.bookingId === operation.bookingId && entry.type === operation.type;
       let updated = [...data.operations, ...data.attention.map((entry) => entry.operation)].find(matchesOperation);
       const scheduledDate = warsawDateKey(operation.scheduledAt);
-      if (!updated && operation.type === 'return' && scheduledDate !== data.date) {
+      if (!updated && scheduledDate !== data.date) {
         const params = new URLSearchParams({ shopId: context.shopId, date: scheduledDate });
         const scheduledDay = await request('/api/staff/owner-day?' + params);
         if (!isOpen(context)) return;
