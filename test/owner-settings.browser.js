@@ -26,9 +26,10 @@ test('Właściciel zmienia godziny wybranego punktu i wraca do tej samej daty Pl
 
   const browser = await chromium.launch();
   t.after(() => browser.close());
-  const owner = await browser.newPage({
+  const context = await browser.newContext({
     httpCredentials: { username: 'obsluga', password: 'showcase-credentials' },
   });
+  const owner = await context.newPage();
   owner.setDefaultTimeout(4000);
   await owner.goto(app.origin + '/staff');
   const shop = owner.getByLabel('Punkt', { exact: true });
@@ -42,6 +43,7 @@ test('Właściciel zmienia godziny wybranego punktu i wraca do tej samej daty Pl
   await owner.getByRole('link', { name: 'Godziny otwarcia', exact: true }).click();
   const monday = owner.getByLabel('Poniedziałek', { exact: true });
   await monday.waitFor();
+  assert.equal(await owner.evaluate(() => document.activeElement.id), 'opening-hours-settings');
   assert.equal(await shop.inputValue(), 'warszawa-demo');
   await monday.fill('10:30–16:30');
   await owner.getByRole('button', { name: 'Zapisz ustawienia punktu' }).click();
@@ -49,7 +51,7 @@ test('Właściciel zmienia godziny wybranego punktu i wraca do tej samej daty Pl
   assert.deepEqual((await getSettings('warszawa-demo')).body.weeklyHours.mon, [['10:30', '16:30']]);
   assert.deepEqual((await getSettings(alternate.body.id)).body, otherShopBefore.body);
 
-  const otherTab = await owner.context().newPage();
+  const otherTab = await context.newPage();
   await otherTab.goto(app.origin + '/staff');
   await otherTab.getByLabel('Punkt', { exact: true }).selectOption(alternate.body.id);
   await otherTab.getByText('Brak odbiorów i przyjęć.').waitFor();
