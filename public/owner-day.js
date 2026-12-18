@@ -173,7 +173,7 @@ async function loadBookingControls(context, operation, isCurrent = () => isOpen(
     if (booking) renderBookingControls(operation, booking, (form, action) => saves(form, action, context), controls);
     // Reuse unchanged controls so background reads leave drafts and focus intact.
     const previous = context.controls;
-    context.controls = Array.from(controls.children, (node, index) => {
+    context.controls = Array.from(controls.children).map((node, index) => {
       const markup = node.outerHTML;
       if (previous[index]?.markup === markup) return previous[index];
       detailActions.insertBefore(node, detailActions.children[index] ?? null);

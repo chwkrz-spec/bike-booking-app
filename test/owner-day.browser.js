@@ -410,7 +410,7 @@ test('Otwarty Plan dnia aktualizuje spóźnienia i zapis obsługi, zachowując r
     method: 'POST', headers: { Authorization: staffAuthorization },
     body: { itemId: 'rower-turystyczny', quantity: 2 },
   })).status, 200);
-  await confirmCalendarBooking(post, '2027-01-15', 'draft@example.test');
+  const draftBooking = await confirmCalendarBooking(post, '2027-01-15', 'draft@example.test');
   const otherBooking = await confirmCalendarBooking(post, '2027-01-15', 'staff@example.test');
   app.advance(57);
 
@@ -451,7 +451,21 @@ test('Otwarty Plan dnia aktualizuje spóźnienia i zapis obsługi, zachowując r
   assert.equal(await owner.locator('#day-date').getAttribute('datetime'), '2027-01-15');
   assert.equal(await owner.getByLabel('Punkt', { exact: true }).inputValue(), 'warszawa-demo');
 
-  await details.getByRole('button', { name: 'Zapisz przydział' }).click();
+  const savePath = '/api/staff/shops/warszawa-demo/bookings/' + draftBooking + '/pickup';
+  const releaseSave = Promise.withResolvers();
+  await owner.route((url) => url.pathname === savePath, async (route) => {
+    await releaseSave.promise;
+    await route.continue();
+  }, { times: 1 });
+  try {
+    const saving = owner.waitForRequest((request) => new URL(request.url()).pathname === savePath);
+    await details.getByRole('button', { name: 'Zapisz przydział' }).click();
+    await saving;
+    await owner.clock.fastForward(60_000);
+    await owner.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  } finally {
+    releaseSave.resolve();
+  }
   await details.getByText('Wydane rowery: TOUR-12').waitFor();
   await draft.getByText('Odbiór potwierdzony').waitFor({ state: 'attached' });
 });
