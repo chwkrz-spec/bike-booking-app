@@ -1,4 +1,4 @@
-import { bindStaffAuth, formatTimeOnly, get, request, showError, warsawDateKey } from './common.js';
+import { bindStaffAuth, formatTimeOnly, get, request, showError } from './common.js';
 import { equipmentReturnControl, noShowControl, pickupControls, substitutionControls } from './staff-equipment.js';
 import { refundCaseRow } from './refund-case-links.js';
 
@@ -219,6 +219,79 @@ function renderBookingControls(operation, booking, saves, target) {
   }
 }
 
+function restoreControlDraft(previous, next) {
+  if (previous instanceof HTMLDetailsElement) next.open = previous.open;
+  const previousFields = new Map(Array.from(previous.querySelectorAll('input, select'), (field) => [field.id, field]));
+  let invalid = false;
+  for (const field of next.querySelectorAll('input, select')) {
+    const draft = previousFields.get(field.id);
+    if (!draft) continue;
+    if (field instanceof HTMLSelectElement) {
+      if (Array.from(field.options).some(({ value }) => value === draft.value)) {
+        field.value = draft.value;
+      } else {
+        field.selectedIndex = -1;
+        invalid = true;
+      }
+    } else if (draft.value !== draft.defaultValue || draft === document.activeElement) {
+      field.value = draft.value;
+      if (field.value && !field.validity.valid) {
+        field.value = '';
+        invalid = true;
+      }
+    }
+  }
+  return invalid;
+}
+
+function updateBookingControls(context, controls) {
+  const previous = context.controls;
+  const next = new Map();
+  const active = document.activeElement;
+  let focus;
+  let invalid = false;
+  const incoming = Array.from(controls.children);
+  const keys = new Set(incoming.map(({ dataset }) => dataset.control));
+  for (const [key, { node }] of previous) {
+    if (keys.has(key)) continue;
+    if (node instanceof HTMLDetailsElement && node.open && node.querySelector('form')) invalid = true;
+    node.remove();
+  }
+  let position = detailActions.firstElementChild;
+  for (const node of incoming) {
+    const key = node.dataset.control;
+    const markup = node.outerHTML;
+    const saved = previous.get(key);
+    if (saved?.markup === markup) {
+      if (saved.node !== position) detailActions.insertBefore(saved.node, position);
+      next.set(key, saved);
+      position = saved.node.nextElementSibling;
+      continue;
+    }
+    if (saved) {
+      invalid = restoreControlDraft(saved.node, node) || invalid;
+      if (active && saved.node.contains(active)) {
+        focus = active.id ? Array.from(node.querySelectorAll('[id]')).find(({ id }) => id === active.id)
+          : node.querySelector(active.tagName.toLowerCase());
+      }
+      if (saved.node === position) position = position.nextElementSibling;
+      saved.node.remove();
+    }
+    detailActions.insertBefore(node, position);
+    next.set(key, { markup, node });
+  }
+  context.controls = next;
+  if (focus) {
+    focus.focus({ preventScroll: true });
+    if (active instanceof HTMLInputElement && active.selectionStart !== null) {
+      focus.setSelectionRange(active.selectionStart, active.selectionEnd, active.selectionDirection);
+    }
+  }
+  if (invalid && !context.saving) {
+    announceDetail(detailError, 'Dostępne działania lub wybory zmieniły się. Sprawdź formularz przed zapisem.');
+  }
+}
+
 async function loadBookingControls(context, operation, isCurrent = () => isOpen(context)) {
   const current = ++context.controlsRequest;
   try {
@@ -235,35 +308,18 @@ async function loadBookingControls(context, operation, isCurrent = () => isOpen(
         controls.append(substitutionControls(booking, stock, save));
       }
     }
-    // Reuse unchanged controls so background reads leave drafts and focus intact.
-    const previous = context.controls;
-    context.controls = Array.from(controls.children).map((node, index) => {
-      const markup = node.outerHTML;
-      if (previous[index]?.markup === markup) return previous[index];
-      detailActions.insertBefore(node, detailActions.children[index] ?? null);
-      previous[index]?.node.remove();
-      return { markup, node };
-    });
-    for (const { node } of previous.slice(context.controls.length)) node.remove();
+    updateBookingControls(context, controls);
   } catch (error) {
     if (isCurrent() && current === context.controlsRequest) announceDetail(detailError, error.message);
   }
 }
 
 async function refreshDetails(data, context, isCurrent) {
-  const operation = context.operation;
-  const matches = (entry) => entry?.bookingId === operation.bookingId && entry.type === operation.type;
-  let updated = data.operations.find(matches) ?? data.attention.map((entry) => entry.operation).find(matches);
-  const scheduledDate = warsawDateKey(operation.scheduledAt);
-  if (!updated && scheduledDate !== data.date) {
-    const params = new URLSearchParams({ shopId: context.shopId, date: scheduledDate });
-    const scheduledDay = await request('/api/staff/owner-day?' + params);
-    updated = scheduledDay.operations.find(matches);
-  }
+  const updated = data.detail;
   if (!isCurrent()) return;
   if (!updated) {
     context.controlsRequest++;
-    context.controls = [];
+    context.controls.clear();
     detailActions.replaceChildren();
     get('day-details-status').textContent = 'Operacja zmieniła się i nie jest już widoczna w tym Planie dnia.';
     return;
@@ -315,7 +371,7 @@ function saves(form, action, context) {
 }
 
 function showDetails(operation) {
-  const context = { shopId: shop.value, operation, controlsRequest: 0, controls: [], saving: false };
+  const context = { shopId: shop.value, operation, controlsRequest: 0, controls: new Map(), saving: false };
   detailActions.replaceChildren();
   selectedDetails = context;
   detailError.hidden = true;
@@ -408,6 +464,11 @@ async function refreshDay(dateToLoad, { keepDetails = false } = {}) {
   const current = ++requestNumber;
   const params = new URLSearchParams(shop.value ? { shopId: shop.value } : {});
   if (dateToLoad) params.set('date', dateToLoad);
+  if (keepDetails && dateToLoad) params.set('keepDate', 'true');
+  if (keepDetails && selectedDetails && isOpen(selectedDetails) && selectedDetails.shopId === shop.value) {
+    params.set('bookingId', selectedDetails.operation.bookingId);
+    params.set('operationType', selectedDetails.operation.type);
+  }
   const schedule = get('day-schedule');
   const settingsLinks = document.querySelectorAll('[data-shop-settings]');
   if (!keepDetails) {

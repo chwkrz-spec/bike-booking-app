@@ -103,3 +103,46 @@ test('Import przypisuje historyczne anulowanie tylko wtedy, gdy wypłata pokrywa
     });
   }
 });
+
+test('Potwierdzenie wcześniejszego oczekującego anulowania rozlicza należność bez restartu', async t => {
+  const { databasePath, id, paymentId, openedAt } = await historicalPayment(t);
+  const time = Date.parse(openedAt);
+  const cancellation = 'pending-historical-cancellation';
+  let total;
+  {
+    using db = new DatabaseSync(databasePath);
+    db.exec('DROP VIEW refund_request_obligations; DROP TABLE refund_allocations');
+    total = db.prepare(`SELECT c.total FROM payments p
+      JOIN checkouts c ON c.id = p.checkout_id WHERE p.id = ?`).get(paymentId).total;
+    db.prepare(`UPDATE payments SET provider='stripe', account='acct_test', intent='pi_demo' WHERE id=?`).run(paymentId);
+    addHistoricalRefund(db, paymentId, {
+      id: cancellation, key: 'whole-booking-cancellation', amount: total, time: time + 1, status: 'pending',
+    });
+  }
+  let providerStatus = 'pending';
+  const app = await startTestApp(t, {
+    databasePath, operatorToken, date: new Date(time + 120_000).toISOString(),
+    stripe: {
+      active: true, account: 'acct_test', key: 'sk_test_fixture', secret: 'whsec_fixture',
+      origin: 'http://127.0.0.1:3000',
+      async transport() {
+        return Response.json({ id: 're_historical', payment_intent: 'pi_demo', amount: total,
+          currency: 'pln', metadata: { request_id: cancellation }, status: providerStatus });
+      },
+    },
+  });
+  const readCase = async () => {
+    const result = await app.request(casesPath + '/' + id, operator);
+    assert.equal(result.status, 200);
+    return result.body;
+  };
+  await app.server.flushPayments();
+  assert.equal((await readCase()).status, 'open');
+  providerStatus = 'succeeded';
+  await app.server.flushPayments();
+  const settled = await readCase();
+  assert.equal(settled.status, 'closed');
+  assert.equal(settled.remainingAmount, 0);
+  await app.server.flushPayments();
+  assert.deepEqual(await readCase(), settled);
+});

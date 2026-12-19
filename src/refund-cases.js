@@ -123,13 +123,14 @@ export function openRefundCases(db, attemptsForObligation, transaction) {
     const timeline = partnerEvents.all(id).map(({ type, actor, created_at, message }) => ({
       type, actor, createdAt: new Date(created_at).toISOString(), message,
     }));
-    if (shopIds === null) {
-      for (const { type, actor, created_at, verification, evidence, reason } of events.all(id)) {
-        timeline.push({ type, actor, createdAt: new Date(created_at).toISOString(),
-          ...(verification && { verification, evidence, reason }) });
-      }
-      timeline.sort((left, right) => left.createdAt.localeCompare(right.createdAt));
+    const isOperator = shopIds === null;
+    for (const { type, actor, created_at, verification, evidence, reason } of events.all(id)) {
+      if (!isOperator && !verification) continue;
+      timeline.push({ type, createdAt: new Date(created_at).toISOString(),
+        ...(verification && { verification }),
+        ...(isOperator && { actor, ...(verification && { evidence, reason }) }) });
     }
+    timeline.sort((left, right) => left.createdAt.localeCompare(right.createdAt));
     return { ...summary(row, remaining), financialStatus, attempts, timeline };
   }
 
@@ -145,21 +146,15 @@ export function openRefundCases(db, attemptsForObligation, transaction) {
   }
 
   function changeStatus(id, status, event, actor, time, verification = null, evidence = null, reason = null) {
-    db.exec('BEGIN IMMEDIATE');
-    try {
+    return transaction(() => {
       const row = requireCase(id);
       if (row.status === 'closed') throw new OperationError(409, 'Sprawa jest już zamknięta.');
       if (row.status !== status) {
         updateStatus.run(status, id);
         recordEvent.run(id, event, actor, time, verification, evidence, reason);
       }
-      const result = detail(id);
-      db.exec('COMMIT');
-      return result;
-    } catch (error) {
-      db.exec('ROLLBACK');
-      throw error;
-    }
+      return detail(id);
+    });
   }
 
   function remainingAmount(row, attempts) {

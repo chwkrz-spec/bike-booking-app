@@ -863,7 +863,7 @@ export function openBooking({
   }
 
   return {
-    ownerDay: (actor, shopId, date) => transaction(() => ownerDay(actor, shopId, date), { readOnly: true }),
+    ownerDay: (actor, shopId, date, detail) => transaction(() => ownerDay(actor, shopId, date, detail), { readOnly: true }),
     ownerShops: (actor) => transaction(() => ownerShops(actor), { readOnly: true }),
     refundCases: refunds.cases,
     ownerPayments: (actor, shopId) => transaction(() => ownerPayments(actor, shopId), { readOnly: true }),

@@ -349,7 +349,12 @@ export function createApp({
           return json(response, 200, booking.ownerShops(actor));
         }
         if (path === '/api/staff/owner-day' && method === 'GET') {
-          return json(response, 200, booking.ownerDay(actor, url.searchParams.get('shopId'), url.searchParams.get('date')));
+          const params = url.searchParams;
+          return json(response, 200, booking.ownerDay(actor, params.get('shopId'), params.get('date'), {
+            keepDate: params.get('keepDate') === 'true',
+            bookingId: params.get('bookingId'),
+            operationType: params.get('operationType'),
+          }));
         }
         if (path === '/api/staff/owner-payments' && method === 'GET') {
           return json(response, 200, booking.ownerPayments(actor, url.searchParams.get('shopId')));

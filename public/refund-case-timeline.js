@@ -1,4 +1,4 @@
-import { formatInstant } from './common.js';
+import { formatAmount, formatInstant } from './common.js';
 
 export const verificationLabels = {
   'paid-in-full': 'Zwrot środków został zrealizowany w całości',
@@ -23,7 +23,9 @@ export function renderRefundCaseTimeline(container, timeline) {
     const time = document.createElement('time');
     time.dateTime = createdAt;
     time.textContent = formatInstant(createdAt);
-    item.append(eventLabels[type] ?? type, ' · ', actor, ' · ', time);
+    item.append(eventLabels[type] ?? type);
+    if (actor) item.append(' · ', actor);
+    item.append(' · ', time);
     if (message) {
       const paragraph = document.createElement('p');
       paragraph.textContent = message;
@@ -42,4 +44,16 @@ export function renderRefundCaseTimeline(container, timeline) {
     list.append(item);
   }
   container.replaceChildren(list);
+}
+
+export function renderRefundAttempts(list, attempts, labels) {
+  const amount = (value) => formatAmount(value, 'PLN');
+  list.replaceChildren(...attempts.map((attempt) => {
+    const item = document.createElement('li');
+    const allocated = attempt.appliedAmount ?? attempt.amount;
+    const description = allocated === attempt.amount ? amount(allocated)
+      : 'Przypisano ' + amount(allocated) + ' · Cała transakcja ' + amount(attempt.amount);
+    item.textContent = [formatInstant(attempt.requestedAt), description, labels[attempt.status] ?? attempt.status].join(' · ');
+    return item;
+  }));
 }

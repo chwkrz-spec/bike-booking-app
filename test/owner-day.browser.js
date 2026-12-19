@@ -532,3 +532,48 @@ test('Opóźnione odświeżenie nie cofa wybranego dnia, a Dzisiaj przechodzi pr
   await owner.clock.fastForward(60_000);
   await day('2027-01-18').waitFor();
 });
+
+test('Otwarty odbiór pokazuje nowy termin po przeniesieniu na inną datę', async (t) => {
+  const app = await startTestApp(t);
+  const headers = { Authorization: staffAuthorization };
+  const post = (path, body = {}, authenticated = false) => app.request(path, {
+    method: 'POST', body, ...(authenticated && { headers }),
+  });
+  const shop = '/api/staff/shops/warszawa-demo';
+  const weeklyHours = Object.fromEntries(['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun']
+    .map((day) => [day, [['00:00', '24:00']]]));
+  assert.equal((await post(shop + '/settings', { weeklyHours, bookingHorizonMinutes: 10_080 }, true)).status, 200);
+  const id = await confirmCalendarBooking(post, '2027-01-16');
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const owner = await browser.newPage({
+    httpCredentials: { username: 'obsluga', password: 'showcase-credentials' },
+  });
+  owner.setDefaultTimeout(4000);
+  await owner.clock.install();
+  await owner.goto(app.origin + '/staff');
+  await owner.getByRole('button', { name: 'Następny dzień' }).click();
+  await owner.locator('#day-date[datetime="2027-01-16"]').waitFor();
+  await owner.getByRole('listitem').filter({ hasText: 'Planowany odbiór' })
+    .getByRole('button', { name: 'Szczegóły' }).click();
+  const details = owner.getByRole('dialog');
+  await details.getByRole('heading', { name: 'Odbiór · 15:00' }).waitFor();
+
+  const operation = shop + '/bookings/' + id + '/change';
+  const proposed = {
+    pickupAt: '2027-01-17T16:00:00.000Z', returnAt: '2027-01-17T17:00:00.000Z',
+    items: [{ itemId: 'rower-turystyczny', quantity: 1 }],
+  };
+  const preview = await post(operation + '/preview', proposed, true);
+  assert.equal(preview.status, 200);
+  const { revision, quoteVersion } = preview.body;
+  assert.equal((await post(operation, { ...proposed, revision, quoteVersion, renterAgreed: true }, true)).status, 200);
+  await owner.clock.fastForward(60_000);
+
+  await details.getByRole('heading', { name: 'Odbiór · 17:00' }).waitFor();
+  await details.locator('#day-details-changes time[datetime="2027-01-16T14:00:00.000Z"]').waitFor();
+  await details.locator('#day-details-changes time[datetime="2027-01-17T16:00:00.000Z"]').waitFor();
+  assert.equal(await owner.locator('#day-date').getAttribute('datetime'), '2027-01-16');
+  await details.getByRole('button', { name: 'Zamknij' }).click();
+  await owner.getByText('Brak odbiorów i przyjęć.').waitFor();
+});

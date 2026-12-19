@@ -1,11 +1,7 @@
 import { OperationError } from './operation-error.js';
 import { warsawDateFilter } from './owner-payments.js';
 
-function validDate(value) {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || value.startsWith('0000')) return false;
-  const timestamp = Date.parse(value);
-  return Number.isFinite(timestamp) && new Date(timestamp).toISOString().startsWith(value);
-}
+import { validDate } from './local-date.js';
 
 function dateFilter(from, to) {
   if ((from && !validDate(from)) || (to && !validDate(to)) || (from && to && from > to)) {

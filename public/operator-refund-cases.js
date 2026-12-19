@@ -1,5 +1,5 @@
-import { formatAmount, formatInstant, get } from './common.js';
-import { renderRefundCaseTimeline, verificationLabels } from './refund-case-timeline.js';
+import { formatAmount, get } from './common.js';
+import { renderRefundAttempts, renderRefundCaseTimeline, verificationLabels } from './refund-case-timeline.js';
 
 const registry = '/api/operator/refund-cases';
 const statusLabels = { open: 'Otwarta', in_progress: 'W obsłudze', closed: 'Zamknięta' };
@@ -121,11 +121,7 @@ function showDetail(active, entry) {
     paragraph.textContent = label + ': ' + value;
     return paragraph;
   }));
-  get('operator-attempts').replaceChildren(...entry.attempts.map(attempt => {
-    const item = document.createElement('li');
-    item.textContent = `${formatInstant(attempt.requestedAt)} · ${formatAmount(attempt.amount, 'PLN')} · ${financialLabels[attempt.status]}`;
-    return item;
-  }));
+  renderRefundAttempts(get('operator-attempts'), entry.attempts, financialLabels);
   renderRefundCaseTimeline(get('operator-timeline'), entry.timeline);
   start.hidden = entry.status !== 'open';
   close.hidden = entry.status === 'closed';

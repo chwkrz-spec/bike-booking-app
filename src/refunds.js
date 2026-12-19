@@ -113,7 +113,7 @@ export function openRefunds(db, transaction) {
   const historicalCancellations = db.prepare(projection + `
     WHERE request.request_key = 'whole-booking-cancellation'
       AND request.reason = 'partner-cancellation'
-      AND COALESCE(resolution.status, request.status) = 'completed'
+      AND COALESCE(resolution.status, request.status) IN ('pending', 'completed')
       AND NOT EXISTS (SELECT 1 FROM refund_allocations WHERE refund_id = request.id)
   `);
 

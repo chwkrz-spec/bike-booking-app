@@ -1,19 +1,17 @@
 import { OperationError } from './operation-error.js';
 
-const dateFormat = new Intl.DateTimeFormat('en-CA', {
-  timeZone: 'Europe/Warsaw', year: 'numeric', month: '2-digit', day: '2-digit',
-});
+import { warsawDate } from './local-date.js';
 
 export function warsawDateFilter({ from, to }) {
   return (timestamp) => {
     if (!from && !to) return true;
-    const date = dateFormat.format(timestamp);
+    const date = warsawDate(timestamp);
     return (!from || date >= from) && (!to || date <= to);
   };
 }
 
 export function weeklyPaymentPeriod(time) {
-  const to = dateFormat.format(time);
+  const to = warsawDate(time);
   const start = new Date(to);
   start.setUTCDate(start.getUTCDate() - 6);
   return { from: start.toISOString().slice(0, 10), to };
