@@ -90,6 +90,15 @@ test('Plan dnia wymaga uprawnień właściciela do wybranego punktu', async (t) 
   assert.equal((await app.request(path, { headers: otherOwner })).status, 404);
   assert.equal((await app.request(path)).status, 401);
 
+  const bookingId = await book(app, '2027-01-15T14:00:00.000Z', '2027-01-15T15:00:00.000Z');
+  const scope = '&bookingId=' + bookingId + '&operationType=pickup';
+  const foreignDetail = await app.request('/api/staff/owner-day?shopId=' + otherShop.body.id + scope,
+    { headers: otherOwner });
+  assert.equal(foreignDetail.status, 200);
+  assert.equal(foreignDetail.body.detail, null);
+  const ownDetail = await app.request(path + scope, { headers: owner });
+  assert.equal(ownDetail.body.detail.bookingId, bookingId);
+
   assert.equal((await post('/api/staff/members', { username: 'mechanik', password: 'owner-day-employee' }, owner)).status, 201);
   assert.equal((await post('/api/staff/members/mechanik/assignments', { shopId: 'warszawa-demo', canRefund: false }, owner)).status, 200);
   assert.equal((await app.request(path, { headers: employee })).status, 403);

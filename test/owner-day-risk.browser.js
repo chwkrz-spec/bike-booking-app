@@ -78,6 +78,12 @@ test('Właściciel widzi braki jednej przyszłej rezerwacji i zapisuje uzgodnion
   assert.equal(await bikeSelect.inputValue(), 'rower-dzieciecy');
   assert.equal(await bikeSelect.evaluate((select) => select === document.activeElement), true);
   assert.equal(await replacement.getAttribute('open'), '');
+  await bikeSelect.selectOption(newOption);
+  assert.equal((await post(stockPath, { itemId: newOption, quantity: 0 }, headers)).status, 200);
+  await owner.clock.fastForward(60_000);
+  await details.getByText('Dostępne działania lub wybory zmieniły się. Sprawdź formularz przed zapisem.').waitFor();
+  assert.equal(await bikeSelect.inputValue(), '');
+  await bikeSelect.selectOption('rower-dzieciecy');
   owner.once('dialog', (confirmation) => confirmation.accept());
   await replacement.getByRole('button', { name: 'Zapisz uzgodniony zamiennik' }).click();
   await details.getByText('Zapisano uzgodniony zamiennik.').waitFor();

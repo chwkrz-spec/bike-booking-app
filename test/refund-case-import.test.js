@@ -104,6 +104,19 @@ test('Import przypisuje historyczne anulowanie tylko wtedy, gdy wypłata pokrywa
   }
 });
 
+test('Import zostawia sprawę otwartą przy niepełnej wartości wcześniejszego anulowania', async t => {
+  const { databasePath, id, paymentId, amount, openedAt } = await historicalPayment(t);
+  using db = new DatabaseSync(databasePath);
+  addHistoricalRefund(db, paymentId, {
+    id: 'legacy-incomplete-cancellation', key: 'whole-booking-cancellation',
+    amount, time: Date.parse(openedAt) + 1, status: 'completed',
+  });
+  const result = await readRegister(t, databasePath);
+  assert.deepEqual(result.map(({ id, status, remainingAmount }) => ({ id, status, remainingAmount })), [
+    { id, status: 'open', remainingAmount: amount },
+  ]);
+});
+
 test('Potwierdzenie wcześniejszego oczekującego anulowania rozlicza należność bez restartu', async t => {
   const { databasePath, id, paymentId, openedAt } = await historicalPayment(t);
   const time = Date.parse(openedAt);

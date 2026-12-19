@@ -88,7 +88,7 @@ export function openRefunds(db, transaction) {
   const save = db.prepare('INSERT INTO refund_requests VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
 
   const obligationAttempts = db.prepare(`
-    SELECT request.*, COALESCE(resolution.status, request.status) AS effective_status,
+    SELECT request.*, request.rowid AS sequence, COALESCE(resolution.status, request.status) AS effective_status,
       resolution.resolved_at, obligation.amount AS applied_amount
     FROM refund_request_obligations obligation
     JOIN refund_requests request ON request.id = obligation.refund_id
@@ -123,22 +123,31 @@ export function openRefunds(db, transaction) {
       AND NOT EXISTS (SELECT 1 FROM refund_allocations WHERE refund_id = request.id)
   `);
 
-  function outstandingAmount(refund) {
+  function failedBy(refund, time) {
+    return refund.effective_status === 'failed' && (refund.resolved_at ?? refund.requested_at) <= time;
+  }
+
+  function outstandingAmount(refund, before) {
     const attempts = obligationAttempts.all(refund.payment_id, refund.id);
     const owed = attempts.find(attempt => attempt.id === refund.id)?.applied_amount ?? 0;
-    const reserved = attempts.filter(attempt => attempt.effective_status !== 'failed')
+    const reserved = attempts.filter(attempt => before
+      ? attempt.sequence < before.sequence && !failedBy(attempt, before.requested_at)
+      : !failedBy(attempt, Infinity))
       .reduce((sum, attempt) => sum + attempt.applied_amount, 0);
     return Math.max(0, owed - reserved);
   }
 
   function importCancellationAllocations(cancellation) {
-    const unpaidAmendments = list.all(cancellation.payment_id)
-      .filter(refund => refund.sequence < cancellation.sequence && refund.reason === 'pickup-amendment' &&
-        refund.effective_status === 'failed' && (refund.resolved_at ?? refund.requested_at) <= cancellation.requested_at)
-      .map(refund => ({ id: refund.id, amount: outstandingAmount(refund) }))
+    const earlier = list.all(cancellation.payment_id).filter(refund => refund.sequence < cancellation.sequence);
+    const reservedAtRequest = earlier.filter(refund => !failedBy(refund, cancellation.requested_at))
+      .reduce((sum, refund) => sum + refund.amount, 0);
+    // Without explicit allocations, require proof that this request covered the entire remaining prepayment.
+    if (reservedAtRequest + cancellation.amount !== cancellation.original_amount) return;
+
+    const unpaidAmendments = earlier
+      .filter(refund => refund.reason === 'pickup-amendment' && failedBy(refund, cancellation.requested_at))
+      .map(refund => ({ id: refund.id, amount: Math.min(outstandingAmount(refund, cancellation), outstandingAmount(refund)) }))
       .filter(refund => refund.amount > 0);
-    // A partner cancellation refunds the remaining prepayment. Older requests
-    // lack explicit allocations, so only assign amounts if all known balances fit.
     if (unpaidAmendments.reduce((sum, refund) => sum + refund.amount, 0) > cancellation.amount) return;
     for (const { id, amount } of unpaidAmendments) assign.run(cancellation.id, id, amount);
   }
