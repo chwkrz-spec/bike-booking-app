@@ -49,7 +49,7 @@ test('Import zachowuje odrębne należności na tej samej płatności i wynik po
     addHistoricalRefund(db, paymentId, { id: 'legacy-retry', key: relatedKey, amount, time: time + 1, status: 'failed' });
     addHistoricalRefund(db, paymentId, { id: 'legacy-partial', amount: amount - 100, time: time + 2, status: 'completed' });
     addHistoricalRefund(db, paymentId, { id: 'legacy-balance', amount: 100, time: time + 3, status: 'pending' });
-    db.prepare('INSERT INTO refund_resolutions VALUES (?, ?, ?)').run('legacy-balance', 'completed', time + 4);
+    db.prepare('INSERT INTO refund_resolutions(refund_id, status, resolved_at) VALUES (?, ?, ?)').run('legacy-balance', 'completed', time + 4);
     db.prepare('INSERT INTO refund_allocations VALUES (?, ?, ?), (?, ?, ?)')
       .run('legacy-partial', id, amount - 100, 'legacy-balance', id, 100);
     addHistoricalRefund(db, paymentId, {

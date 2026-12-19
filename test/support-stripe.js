@@ -17,7 +17,7 @@ export async function refundHistory(app, booking) {
   return (await app.request('/api/staff/bookings/' + booking.id + '/refunds', { headers: staff })).body;
 }
 
-export async function stripeHarness(t, { assisted = false, databasePath, operatorActor } = {}) {
+export async function stripeHarness(t, { assisted = false, databasePath, operatorActor, clockDate = date } = {}) {
   let elapsed = 0;
   const calls = [];
   let session;
@@ -58,11 +58,12 @@ export async function stripeHarness(t, { assisted = false, databasePath, operato
       return Response.json(session);
     },
   };
-  const app = await startTestApp(t, { stripe, date, allowSimulatedRefunds: true, operatorToken: 'refund-operator-test', operatorActor, ...(databasePath && { databasePath }) });
-  function notify(change = {}, owner = account, signature, event = {}) {
+  const app = await startTestApp(t, { stripe, date: clockDate, allowSimulatedRefunds: true, operatorToken: 'refund-operator-test', operatorActor, ...(databasePath && { databasePath }) });
+  function notify(change = {}, owner = account, signature, { previousAttributes, ...event } = {}) {
     const body = { account: owner, type: 'checkout.session.completed', livemode: false, ...event,
-      data: { object: { ...session, payment_status: 'paid', payment_intent: 'pi_demo', ...change } } };
-    const ts = Date.parse(date) / 1000 + elapsed * 60;
+      data: { object: { ...session, payment_status: 'paid', payment_intent: 'pi_demo', ...change },
+        ...(previousAttributes && { previous_attributes: previousAttributes }) } };
+    const ts = Date.parse(clockDate) / 1000 + elapsed * 60;
     const hmac = createHmac('sha256', secret).update(ts + '.' + JSON.stringify(body)).digest('hex');
     return post(app, '/api/stripe/webhook', body, { 'stripe-signature': signature ?? 't=' + ts + ',v1=' + hmac });
   }
@@ -74,8 +75,8 @@ export async function stripeHarness(t, { assisted = false, databasePath, operato
   }
 }
 
-export async function stripeFixture(t, assisted = false, databasePath, { hourlyRate = 10000, accessoryRate, language = 'pl', operatorActor } = {}) {
-  const { app, notify, calls, stripe, refundStatuses, advance, settle, network } = await stripeHarness(t, { assisted, databasePath, operatorActor });
+export async function stripeFixture(t, assisted = false, databasePath, { hourlyRate = 10000, accessoryRate, language = 'pl', operatorActor, clockDate } = {}) {
+  const { app, notify, calls, stripe, refundStatuses, advance, settle, network } = await stripeHarness(t, { assisted, databasePath, operatorActor, clockDate });
   const shop = '/api/staff/shops/warszawa-demo';
   await post(app, shop + '/catalog', { id: 'rower-turystyczny', kind: 'bike', name: 'Rower turystyczny',
     hourlyRate, dayRate: null, fullDayRate: null }, staff);

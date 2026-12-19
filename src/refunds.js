@@ -50,7 +50,8 @@ export function openRefunds(db, transaction) {
     CREATE TABLE IF NOT EXISTS refund_resolutions (
       refund_id TEXT PRIMARY KEY REFERENCES refund_requests(id),
       status TEXT NOT NULL,
-      resolved_at INTEGER NOT NULL
+      resolved_at INTEGER NOT NULL,
+      provider_completed_at INTEGER
     ) STRICT;
     CREATE TABLE IF NOT EXISTS refund_allocations (
       refund_id TEXT NOT NULL REFERENCES refund_requests(id),
@@ -69,16 +70,21 @@ export function openRefunds(db, transaction) {
         request.amount - COALESCE((SELECT SUM(a.amount) FROM refund_allocations a WHERE a.refund_id = request.id), 0)
       FROM refund_requests request;
   `);
+  if (!db.prepare('PRAGMA table_info(refund_resolutions)').all().some(({ name }) => name === 'provider_completed_at')) {
+    db.exec('ALTER TABLE refund_resolutions ADD COLUMN provider_completed_at INTEGER');
+  }
   const projection = `
     SELECT request.*, request.rowid AS sequence,
-      COALESCE(resolution.status, request.status) AS effective_status, resolution.resolved_at
+      COALESCE(resolution.status, request.status) AS effective_status, resolution.resolved_at, resolution.provider_completed_at
     FROM refund_requests request LEFT JOIN refund_resolutions resolution ON resolution.refund_id = request.id
   `;
 
   const find = db.prepare(projection + ' WHERE request.payment_id = ? AND request.request_key = ?');
   const list = db.prepare(projection + ' WHERE request.payment_id = ? ORDER BY request.rowid');
   const byId = db.prepare(projection + ' WHERE request.id = ?');
-  const saveResolution = db.prepare('INSERT INTO refund_resolutions VALUES (?, ?, ?)');
+  const saveResolution = db.prepare('INSERT INTO refund_resolutions(refund_id, status, resolved_at) VALUES (?, ?, ?)');
+  const confirmCompletionTime = db.prepare(`UPDATE refund_resolutions
+    SET provider_completed_at = MIN(COALESCE(provider_completed_at, ?), ?) WHERE refund_id = ?`);
   const save = db.prepare('INSERT INTO refund_requests VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
 
   const obligationAttempts = db.prepare(`
@@ -161,7 +167,7 @@ export function openRefunds(db, transaction) {
     remaining(paymentId, total) {
       return total - activeRefunds(paymentId).reduce((sum, entry) => sum + entry.amount, 0);
     },
-    resolve(id, status, time, provider = 'simulator') {
+    resolve(id, status, time, provider = 'simulator', providerCompletedAt) {
       if (!['completed', 'failed'].includes(status)) throw new OperationError(400, 'Nieprawidłowy wynik zwrotu.');
       const row = byId.get(id);
       if (!row || (provider === 'simulator' && row.reason !== 'pickup-amendment') ||
@@ -170,6 +176,9 @@ export function openRefunds(db, transaction) {
         throw new OperationError(409, 'Zwrot ma już inny wynik.');
       }
       if (row.effective_status === 'pending') saveResolution.run(id, status, time);
+      if (status === 'completed' && providerCompletedAt !== undefined) {
+        confirmCompletionTime.run(providerCompletedAt, providerCompletedAt, id);
+      }
       const resolved = byId.get(id);
       recordResult(resolved);
       return describe(resolved);
@@ -177,6 +186,10 @@ export function openRefunds(db, transaction) {
     getByKey(paymentId, key) {
       const row = find.get(paymentId, key);
       return row && describe(row);
+    },
+    completedFor(paymentId) {
+      return list.all(paymentId).filter(({ effective_status }) => effective_status === 'completed')
+        .map(row => ({ amount: row.amount, time: row.provider_completed_at ?? row.resolved_at ?? row.requested_at }));
     },
     history(paymentId) {
       return list.all(paymentId).map(describe);
