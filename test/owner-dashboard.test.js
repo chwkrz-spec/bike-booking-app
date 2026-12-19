@@ -28,6 +28,9 @@ test('Dashboard jest dostępny wyłącznie dla właściciela i tylko dla punktó
   assert.equal((await app.request(dashboard)).status, 401);
   assert.equal((await app.request(dashboard, { headers: staff })).status, 403);
   assert.equal((await app.request(dashboard + '?shopId=' + created.body.id, { headers: owner })).status, 404);
+  const payments = '/api/staff/owner-payments';
+  assert.equal((await app.request(payments, { headers: staff })).status, 403);
+  assert.equal((await app.request(payments + '?shopId=' + created.body.id, { headers: owner })).status, 404);
   assert.deepEqual((await app.request(dashboard, { headers: owner })).body.shops.map(({ id }) => id), ['warszawa-demo']);
   assert.deepEqual((await app.request(dashboard, { headers: foreign })).body.shops.map(({ id }) => id), [created.body.id]);
 });
@@ -173,4 +176,43 @@ test('Zatwierdzony zwrot za zdjęty sprzęt trafia do wyniku w dacie potwierdzen
   assert.equal((await post(app, simulated, { status: 'completed' })).body.status, 'completed');
   assert.deepEqual(await finances('?to=2027-01-15'), { collected: 2500, refunded: 0, currency: 'PLN' });
   assert.deepEqual(await finances('?from=2027-01-16'), { collected: 0, refunded: 500, currency: 'PLN' });
+});
+
+test('Płatności liczą siedem polskich dni i uwzględniają realizację zwrotu starszej przedpłaty', async (t) => {
+  const app = await startTestApp(t, { date: at(15, '22:59') });
+  const older = await booking(app, { slotId: at(17, '12:00'), returnAt: at(17, '13:00') });
+
+  app.advance(1);
+  await booking(app, { slotId: at(17, '13:00'), returnAt: at(17, '14:00') });
+  const path = '/api/staff/owner-payments';
+  async function summary(query) {
+    const response = await app.request(path + query, { headers: owner });
+    assert.equal(response.status, 200);
+    return response.body;
+  }
+
+  app.advance(6 * 24 * 60 - 1);
+  assert.deepEqual(await summary(''), {
+    shopId: 'warszawa-demo', period: { from: '2027-01-15', to: '2027-01-21' },
+    finances: { collected: 4000, refunded: 0, currency: 'PLN' },
+    refundCases: [],
+  });
+  app.advance(1);
+  const cancel = await post(app, '/api/staff/bookings/' + older.id + '/cancel', {}, owner);
+  assert.equal(cancel.status, 200);
+  assert.deepEqual(await summary('?shopId=warszawa-demo&date=2027-01-17&from=2027-01-17'), {
+    shopId: 'warszawa-demo', period: { from: '2027-01-16', to: '2027-01-22' },
+    finances: { collected: 2000, refunded: 2000, currency: 'PLN' },
+    refundCases: [],
+  });
+
+  const other = await post(app, '/api/staff/shops', { name: 'Drugi punkt' }, owner);
+  assert.equal(other.status, 201);
+  assert.deepEqual((await summary('?shopId=' + other.body.id)).finances, {
+    collected: 0, refunded: 0, currency: 'PLN',
+  });
+  assert.equal((await app.request(path)).status, 401);
+  assert.equal((await app.request(path + '?shopId=inny-punkt', { headers: owner })).status, 404);
+  const results = await app.request(dashboard + '?to=2027-01-15', { headers: owner });
+  assert.deepEqual(results.body.finances, { collected: 2000, refunded: 0, currency: 'PLN' });
 });

@@ -3,6 +3,7 @@ import { amendmentControls } from './staff-amendments.js';
 import { catalogForms, equipmentOperations, pickupControls, stockForms } from './staff-equipment.js';
 
 import { setupAssistedBooking } from './staff-assisted.js';
+import { clearRefundCases, loadRefundCases, refundReportLink } from './staff-refund-cases.js';
 import { setupWidgets, showWidgetShops } from './staff-widgets.js';
 
 const dayNames = {
@@ -17,11 +18,42 @@ const partnerForm = get('partner-settings');
 const policyForm = get('cancellation-policy');
 const policyPath = '/api/staff/cancellation-policy';
 const bookingStatus = { confirmed: 'Potwierdzona', cancelled: 'Anulowana', no_show: 'No-Show' };
+const memberPage = location.pathname === '/staff/owner-staff';
 const assignmentForm = get('assignment');
+const assignmentShop = get('assignment-shop');
 const resetMemberForm = get('reset-member-password');
 const loginForm = get('login-form');
 const boundForms = new WeakSet();
+const settingsTargets = new Map([
+  ['overview', 'shop-settings-title'],
+  ['hours', 'opening-hours-settings'],
+  ['stock', 'online-stock-settings'],
+  ['rules', 'minimum-notice'],
+  ['pricing', 'owner-catalog'],
+  ['exceptions', 'holiday-hours'],
+  ['widgets', 'widget-branding-heading'],
+  ['policy', 'policy-admin'],
+  ['partner', 'partner-title'],
+  ['copy', 'copy-shop-configuration'],
+  ['renter-copy', 'shop-renter-copy'],
+  ['staff', 'member-admin'],
+]);
+const settingsNav = get('owner-settings-links');
+
+function focusSettings(id) {
+  const section = get(id);
+  if (!section?.getClientRects().length) return;
+  if (section instanceof HTMLDetailsElement) section.open = true;
+  if (!section.matches('input, textarea, select')) section.tabIndex = -1;
+  section.focus();
+}
+
+settingsNav.addEventListener('click', (event) => {
+  const anchor = event.target.closest('a[href^="#"]');
+  if (anchor) focusSettings(anchor.hash.slice(1));
+});
 let owner;
+let assistedPickupDate;
 let members = [];
 let viewingShop = 0;
 
@@ -35,11 +67,13 @@ function cell(row, ...values) {
   return element;
 }
 
-function displayBookings(bookings, stock) {
+function displayBookings(bookings, stock, pendingByBooking) {
   const list = get('reservations');
   list.replaceChildren();
   for (const booking of bookings) {
     const row = list.insertRow();
+    row.id = 'booking-' + booking.id;
+    row.tabIndex = -1;
     cell(row, formatSlot(booking));
     cell(row, ...booking.allocatedItems.map(({ name, quantity }) => name + ' × ' + quantity));
     cell(row, booking.email, booking.phone);
@@ -51,6 +85,11 @@ function displayBookings(bookings, stock) {
       const state = labels[booking.refundStatus];
       status.append('Zwrot po anulowaniu: ' + formatAmount(booking.cancellationRefund, booking.currency)
         + (state ? ' (' + state + ')' : ''));
+    }
+    for (const refund of pendingByBooking.get(booking.id) ?? []) {
+      const line = document.createElement('p');
+      line.append(formatAmount(refund.amount, booking.currency), ' · ', refundReportLink(refund.id));
+      status.append(line);
     }
     if (booking.canCancel) {
       const form = document.createElement('form');
@@ -134,29 +173,32 @@ function displaySettings(settings) {
 
 async function refreshShop() {
   const selected = ++viewingShop;
+  const shopId = shopSelect.value;
   const refunds = get('unfulfilled-refunds');
   refunds.replaceChildren();
-  const loadAssisted = refreshAssistedBooking(shopSelect.value);
+  const loadAssisted = refreshAssistedBooking(shopSelect.value, assistedPickupDate);
   get('shop-admin').hidden = true;
   get('list').hidden = true;
   get('empty').hidden = true;
-  if (!shopSelect.value) return;
+  if (!shopId) return;
   try {
     const catalogPath = staffShopPath('catalog');
-    const [bookings, stock, settings, catalog, renterCopy, outstanding] = await Promise.all([
+    const [bookings, stock, settings, catalog, renterCopy, outstanding, pending] = await Promise.all([
       request(staffShopPath('bookings')), request(staffShopPath('stock')), request(staffShopPath('settings')),
       owner ? request(catalogPath) : [], owner ? request(staffShopPath('renter-copy')) : null,
-      request(staffShopPath('unfulfilled-refunds')), loadAssisted,
+      request(staffShopPath('unfulfilled-refunds')), request('/api/staff/refund-cases/pending'), loadAssisted,
     ]);
     if (selected !== viewingShop) return;
+    const pendingHere = pending.filter(refund => refund.shopId === shopId);
     for (const refund of outstanding) {
       const line = document.createElement('p');
       const status = refund.status === 'failed' ? 'nieudany, sprawdź w Stripe' : 'oczekuje';
       line.textContent = 'Zwrot za niezrealizowaną rezerwację ' + formatAmount(refund.amount, 'PLN') +
         ' — ' + status + ' (request_id ' + refund.id + ')';
+      if (pendingHere.some(entry => entry.id === refund.id)) line.append(' · ', refundReportLink(refund.id));
       refunds.append(line);
     }
-    displayBookings(bookings, stock);
+    displayBookings(bookings, stock, Map.groupBy(pendingHere, entry => entry.bookingId));
     get('staff-stock').replaceChildren(...stockForms(stock, staffShopPath('stock'), saves, refreshShop));
     get('staff-catalog').replaceChildren(...catalogForms(catalog, catalogPath, saves, refreshShop));
     displaySettings(settings);
@@ -216,15 +258,18 @@ async function refreshMembers(selected) {
   }
   get('member-table-container').hidden = members.length === 0;
   resetMemberForm.hidden = members.length === 0;
-  assignmentForm.hidden = members.length === 0 || shopSelect.options.length === 0;
+  assignmentForm.hidden = members.length === 0 || assignmentShop.options.length === 0;
   assignmentState();
 }
 
-async function refreshShops(selected = shopSelect.value) {
+async function refreshShops(selected = shopSelect.value, { requireSelected = false } = {}) {
   const shops = await request('/api/staff/shops');
-  for (const select of [shopSelect, get('assignment-shop')]) {
+  for (const select of [shopSelect, assignmentShop]) {
     select.replaceChildren(...shops.map(({ id, name }) => new Option(name, id)));
     if (shops.some(({ id }) => id === selected)) select.value = selected;
+  }
+  if (requireSelected && selected && shops.length && selected !== shopSelect.value) {
+    shopSelect.selectedIndex = -1;
   }
   shopSelect.hidden = get('staff-shop-label').hidden = shops.length === 0;
   get('refresh-bookings').hidden = shops.length === 0;
@@ -235,6 +280,7 @@ async function refreshShops(selected = shopSelect.value) {
     assignmentState();
   }
   await refreshShop();
+  return shops;
 }
 
 function saves(form, callback) {
@@ -260,7 +306,7 @@ function saves(form, callback) {
 saves(renterCopyForm, async () => {
   const shopId = shopSelect.value;
   await request(staffShopPath('renter-copy'), formValues(renterCopyForm));
-  if (shopSelect.value === shopId) await refreshAssistedBooking(shopId);
+  if (shopSelect.value === shopId) await refreshAssistedBooking(shopId, assistedPickupDate);
   return 'Zapisano treści dla klientów.';
 });
 saves(copyShopForm, async () => {
@@ -322,26 +368,32 @@ saves(assignmentForm, async () => {
 const refreshAssistedBooking = setupAssistedBooking(saves);
 shopSelect.addEventListener('change', refreshShop);
 get('assignment-member').addEventListener('change', assignmentState);
-get('assignment-shop').addEventListener('change', assignmentState);
+assignmentShop.addEventListener('change', assignmentState);
 assignmentForm.elements.assigned.addEventListener('change', () => {
   assignmentForm.elements.canRefund.disabled = !assignmentForm.elements.assigned.checked;
 });
 
 function clearSession() {
+  clearRefundCases();
   owner = false;
+  assistedPickupDate = undefined;
+  refreshAssistedBooking();
   members = [];
   viewingShop++;
+  settingsNav.hidden = true;
   get('session-bar').hidden = true;
   get('session-identity').textContent = '';
   for (const id of [
     'bookings-card', 'assisted-booking', 'shop-admin', 'owner-schedule', 'owner-catalog',
-    'partner-admin', 'policy-admin', 'widgets-admin', 'member-admin', 'owner-dashboard-link',
+    'partner-admin', 'policy-admin', 'widgets-admin', 'member-admin', 'owner-day-link', 'owner-dashboard-link',
     'member-table-container', 'reset-member-password',
   ]) get(id).hidden = true;
   get('reservations').replaceChildren();
   get('member-rows').replaceChildren();
   resetMemberForm.reset();
+  get('create-member').reset();
   shopSelect.replaceChildren();
+  assignmentShop.replaceChildren();
   get('error').hidden = true;
   get('saved').hidden = true;
   get('login-error').hidden = true;
@@ -349,22 +401,91 @@ function clearSession() {
   get('login-card').hidden = false;
 }
 
+async function initializeMemberPage(params) {
+  document.title = 'Pracownicy';
+  const returnParams = new URLSearchParams();
+  for (const key of ['date', 'shop']) {
+    if (params.get(key)) returnParams.set(key, params.get(key));
+  }
+  const link = get('member-return-link');
+  link.href = '/staff/owner-day' + (returnParams.size ? '?' + returnParams : '');
+  link.hidden = false;
+  const shops = await request('/api/staff/shops');
+  assignmentShop.replaceChildren(...shops.map(({ id, name }) => new Option(name, id)));
+  if (shops.some(({ id }) => id === params.get('shop'))) assignmentShop.value = params.get('shop');
+  await refreshMembers();
+  get('member-admin').hidden = false;
+  if (location.hash === '#reset-member-password' && !resetMemberForm.hidden) {
+    get('reset-member').focus();
+  } else {
+    get('member-title').focus();
+  }
+}
+
 async function initializeSession(session) {
+  const params = new URLSearchParams(window.location.search);
+  if (memberPage && session.role !== 'owner') {
+    location.replace('/staff');
+    return;
+  }
+  if (!memberPage && session.role === 'owner' && params.get('view') !== 'operations' && !params.get('refundCase')) {
+    location.replace('/staff/owner-day');
+    return;
+  }
   owner = session.role === 'owner';
+  assistedPickupDate = owner ? params.get('pickupDate') : null;
+  const settingsTarget = owner && settingsTargets.get(params.get('settings'));
+  const dayLink = get('owner-day-link');
+  dayLink.href = '/staff/owner-day';
+  dayLink.textContent = 'Plan dnia';
+  if (/^\d{4}-\d{2}-\d{2}$/.test(assistedPickupDate)) {
+    dayLink.href += '?date=' + assistedPickupDate;
+  }
   get('login-card').hidden = true;
   get('login-error').hidden = true;
   get('session-identity').textContent = session.partnerId + ' · ' + session.username;
   get('session-bar').hidden = false;
+  if (memberPage) {
+    await initializeMemberPage(params);
+    return;
+  }
   get('bookings-card').hidden = false;
-  get('owner-dashboard-link').hidden = !owner;
+  get('owner-dashboard-link').hidden = get('owner-day-link').hidden = !owner;
   for (const id of ['owner-schedule', 'owner-catalog', 'partner-admin', 'policy-admin', 'member-admin']) get(id).hidden = !owner;
-  await refreshShops();
+  const shops = await refreshShops(params.get('shop') ?? undefined, { requireSelected: Boolean(settingsTarget) });
+  settingsNav.hidden = !settingsTarget;
+  for (const link of settingsNav.querySelectorAll('[data-shop-setting]')) {
+    link.hidden = shops.length === 0 || (link.hash === '#copy-shop-configuration' && shops.length < 2);
+  }
+  if (settingsTarget) {
+    if (params.get('returnTo') === 'shops') {
+      dayLink.href = '/staff/owner-shops';
+      dayLink.textContent = 'Wróć do punktów';
+    } else {
+      const context = new URLSearchParams();
+      if (shops.some(({ id }) => id === params.get('shop'))) context.set('shop', params.get('shop'));
+      const date = params.get('date');
+      if (/^\d{4}-\d{2}-\d{2}$/.test(date)) context.set('date', date);
+      dayLink.href = '/staff/owner-day' + (context.size ? '?' + context : '');
+      dayLink.textContent = 'Wróć do Planu dnia';
+    }
+    if (params.get('shop') && params.get('shop') !== shopSelect.value) {
+      showError(new Error('Wybrany punkt jest niedostępny.'));
+    } else {
+      focusSettings(settingsTarget);
+    }
+  }
+  if (assistedPickupDate && params.get('shop') === shopSelect.value) get('assisted-title').focus();
+  const bookingId = params.get('booking');
+  if (bookingId && params.get('shop') === shopSelect.value) get('booking-' + bookingId)?.focus();
+  await loadRefundCases(shops);
   if (owner) {
     const [partner, policy] = await Promise.all([
       request('/api/staff/partner'), request(policyPath), refreshMembers(), setupWidgets(saves),
     ]);
     for (const [field, value] of Object.entries(policy)) policyForm.elements[field].value = value;
     for (const [field, value] of Object.entries(partner)) partnerForm.elements[field].value = value;
+    if (settingsTarget === 'widget-branding-heading') focusSettings(settingsTarget);
   }
 }
 
@@ -379,7 +500,7 @@ try {
 } catch (error) {
   if (error.status === 401) clearSession();
   else {
-    get('bookings-card').hidden = false;
+    if (!memberPage) get('bookings-card').hidden = false;
     showError(error);
   }
 }

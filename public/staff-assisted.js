@@ -1,4 +1,4 @@
-import { formatAmount, formatInstant, get, request, showError } from './common.js';
+import { formatAmount, formatInstant, get, request, showError, warsawDateKey } from './common.js';
 
 export function setupAssistedBooking(saves) {
   const section = get('assisted-booking');
@@ -6,12 +6,18 @@ export function setupAssistedBooking(saves) {
   const language = get('staff-checkout-language');
   const form = get('staff-payment-link');
   const pickup = get('staff-pickup');
+  const pickupDate = get('staff-pickup-date');
+  const dateControl = get('staff-pickup-date-control');
+  const noSlots = get('staff-no-slots');
   const returns = get('staff-return');
   const quantities = get('staff-quantities');
   const recipient = get('staff-renter-email');
+  const phone = get('staff-renter-phone');
   const message = get('staff-message');
   const submit = form.querySelector('button');
   let shopPath;
+  let initialDate;
+  let searchNearest;
   let offer;
   let links = [];
   let slots = [];
@@ -105,22 +111,38 @@ export function setupAssistedBooking(saves) {
     }
     returns.disabled = slots.length === 0;
     const hasPickupOptions = pickup.options.length > 0;
-    get('staff-no-slots').hidden = slots.length > 0 || (!pickupAt && hasPickupOptions);
+    noSlots.hidden = slots.length > 0 || (!pickupAt && hasPickupOptions);
+    noSlots.textContent = !dateControl.hidden && !pickupAt
+      ? (pickupDate.value ? 'Brak dostępnych terminów w tym dniu. Wybierz inną datę.' : 'Wybierz datę odbioru.')
+      : 'Brak dostępnych terminów.';
     form.hidden = !hasPickupOptions;
     showPrice();
+  }
+
+  function loadPickups(original) {
+    dateControl.hidden = !initialDate || Boolean(original);
+    if (!dateControl.hidden && searchNearest) {
+      pickupDate.value = offer.slots[0] ? warsawDateKey(offer.slots[0].pickupAt) : '';
+      searchNearest = false;
+    }
+    const available = dateControl.hidden ? offer.slots : offer.slots.filter(
+      ({ pickupAt }) => warsawDateKey(pickupAt) === pickupDate.value,
+    );
+    pickup.replaceChildren(...available.map(({ pickupAt }) => new Option(formatInstant(pickupAt), pickupAt)));
   }
 
   async function loadOffer(original) {
     const current = ++version;
     form.hidden = true;
-    get('staff-no-slots').hidden = true;
+    dateControl.hidden = true;
+    noSlots.hidden = true;
     try {
       const result = await request(offerPath());
       if (current !== version) return;
       offer = result;
       form.reset();
       equipmentInputs(offer.equipment);
-      pickup.replaceChildren(...offer.slots.map(({ pickupAt }) => new Option(formatInstant(pickupAt), pickupAt)));
+      loadPickups(original);
       language.replaceChildren(...offer.languages.map((value) => new Option(value === 'en' ? 'Angielski' : 'Polski', value)));
       get('staff-language-controls').hidden = offer.languages.length < 2;
       submit.textContent = original ? 'Wyślij poprawiony link' : 'Wyślij link do płatności';
@@ -131,6 +153,7 @@ export function setupAssistedBooking(saves) {
           pickup.value = '';
         }
         recipient.value = original.email;
+        phone.value = original.phone ?? '';
         if (offer.languages.includes(original.language)) language.value = original.language;
         for (const { itemId, input } of inputs) {
           input.value = original.items.find((item) => item.itemId === itemId)?.quantity ?? 0;
@@ -159,6 +182,11 @@ export function setupAssistedBooking(saves) {
     clearMessage();
     loadOffer(links.find(({ id }) => id === linkToReplace.value));
   });
+  pickupDate.addEventListener('change', () => {
+    clearMessage();
+    loadPickups();
+    loadReturns();
+  });
   pickup.addEventListener('change', () => {
     clearMessage();
     loadReturns();
@@ -172,6 +200,7 @@ export function setupAssistedBooking(saves) {
     showPrice();
   });
   recipient.addEventListener('input', clearMessage);
+  phone.addEventListener('input', clearMessage);
   language.addEventListener('change', clearMessage);
 
   saves(form, async () => {
@@ -182,7 +211,7 @@ export function setupAssistedBooking(saves) {
     const path = shopPath + '/payment-links' + (replacingId ? '/' + replacingId + '/replace' : '');
     const result = await request(path, {
       requestId, slotId: pickup.value, returnAt: returns.value, items: selected.items,
-      email: recipient.value, language: language.value,
+      email: recipient.value, phone: phone.value, language: language.value,
     });
     if (current !== requestId) return;
     get('staff-message-recipient').textContent = result.message.to + ' · ' + result.message.subject;
@@ -208,7 +237,12 @@ export function setupAssistedBooking(saves) {
     return replacingId ? 'Wysłano poprawiony link do płatności na e-mail.' : 'Wysłano link do płatności na e-mail.';
   });
 
-  return async function refreshAssistedBooking(shopId) {
+  return async function refreshAssistedBooking(shopId, date) {
+    if (date !== initialDate || (shopId && shopPath !== '/api/staff/shops/' + shopId)) {
+      initialDate = date;
+      searchNearest = date === 'next';
+      pickupDate.value = searchNearest ? '' : date ?? '';
+    }
     ++version;
     section.hidden = true;
     clearMessage();

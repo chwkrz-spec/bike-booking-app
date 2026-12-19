@@ -113,20 +113,25 @@ test('Tylko pracownik przypisany do punktu lub właściciel może wysłać link 
 });
 
 test('Podmiana linku pozwala opłacić poprawiony wybór, a zweryfikowaną płatność za stary zwraca w całości tylko raz', async (t) => {
+  const originalPhone = '+48 500 123 456';
+  const correctedPhone = '+48 600 234 567';
   const app = await startTestApp(t);
   const { body: offer } = await app.request('/api/offer');
   const selection = app.selection(offer);
-  const { body: original } = await send(app, selection);
+  const { body: original } = await send(app, selection, { phone: originalPhone });
   const startPayment = async (link) => {
-    const { body: { termsVersion } } = await app.request('/api' + link.checkoutUrl);
+    const { body: { termsVersion, phone } } = await app.request('/api' + link.checkoutUrl);
+    assert.equal(phone, undefined);
     const payment = await post(app, '/api/checkouts/' + link.checkout.id + '/payment', {
-      riderHeights: [176], acceptedTerms: true, termsVersion,
+      riderHeights: [176], acceptedTerms: true, termsVersion, phone: '+48 700 345 678',
     });
     assert.equal(payment.status, 200);
     return payment.body.paymentUrl.split('/').at(-1);
   };
   const notify = (paymentId) => post(app, '/api/payment-notifications', { paymentId });
   const simulator = (paymentId) => '/api/simulator/payments/' + paymentId;
+  const listPath = shopPath(selection.shopId, 'payment-links');
+  assert.equal((await app.request(listPath, { headers: staff })).body[0].phone, originalPhone);
   const originalPayment = await startPayment(original);
   assert.equal((await post(app, simulator(originalPayment) + '/pay', {})).body.status, 'paid');
   app.advance(2);
@@ -134,7 +139,7 @@ test('Podmiana linku pozwala opłacić poprawiony wybór, a zweryfikowaną płat
   const path = shopPath(selection.shopId, 'payment-links/' + original.checkout.id + '/replace');
   const corrected = {
     ...selection, slotId: '2027-01-15T15:00:00.000Z', returnAt: '2027-01-15T16:30:00.000Z',
-    email, requestId: randomUUID(),
+    email, phone: correctedPhone, requestId: randomUUID(),
   };
   const replacement = await post(app, path, corrected, staff);
   assert.equal(replacement.status, 201);
@@ -143,6 +148,7 @@ test('Podmiana linku pozwala opłacić poprawiony wybór, a zweryfikowaną płat
   assert.equal(replacement.body.checkout.expiresAt, '2027-01-15T13:20:00.000Z');
   assert.equal(replacement.body.checkout.total, 4000);
   assert.deepEqual(await post(app, path, corrected, staff), replacement);
+  assert.equal((await post(app, path, { ...corrected, phone: '' }, staff)).status, 409);
   assert.equal((await post(app, path, { ...corrected, requestId: randomUUID() }, staff)).status, 409);
 
   const former = await app.request('/api' + original.checkoutUrl);
@@ -151,6 +157,7 @@ test('Podmiana linku pozwala opłacić poprawiony wybór, a zweryfikowaną płat
   assert.equal((await post(app, '/api/checkouts/' + original.checkout.id + '/payment', {})).body.status, 'replaced');
   assert.ok((await app.request('/api/offer')).body.slots.some(({ id }) => id === selection.slotId));
 
+  assert.equal((await app.request(listPath, { headers: staff })).body[0].phone, correctedPhone);
   const newPayment = await startPayment(replacement.body);
   assert.equal((await post(app, simulator(newPayment) + '/pay', {})).body.status, 'paid');
   const [refund, confirmed, retry] = await Promise.all([
@@ -164,8 +171,8 @@ test('Podmiana linku pozwala opłacić poprawiony wybór, a zweryfikowaną płat
   assert.deepEqual((await app.request(simulator(originalPayment))).body.refund, { id: refund.body.refundId, amount: 2000 });
   assert.equal((await app.request('/api/checkouts/' + original.checkout.id + '/payment-failure')).body.to, email);
   const { body: bookings } = await app.request('/api/staff/bookings', { headers: staff });
-  assert.deepEqual(bookings.map(({ id, pickupAt, total }) => [id, pickupAt, total]),
-    [[confirmed.body.bookingId, corrected.slotId, 4000]]);
+  assert.deepEqual(bookings.map(({ id, pickupAt, total, email, phone }) => [id, pickupAt, total, email, phone]),
+    [[confirmed.body.bookingId, corrected.slotId, 4000, email, correctedPhone]]);
 });
 
 test('Korekta i widżet rywalizują o zapas, a przegrana korekta zachowuje stary link i blokadę', async (t) => {
@@ -266,4 +273,31 @@ test('Korekta przed dostarczeniem wysyła tylko aktualny link płatniczy', async
   await app.flushEmail();
   assert.equal(delivery.accepted.length, 1);
   assert.ok(delivery.accepted[0].text.includes('https://example.test' + replacement.body.checkoutUrl));
+});
+
+test('Usunięcie telefonu z poprawionego linku pozostawia e-mail w potwierdzonej rezerwacji', async (t) => {
+  const app = await startTestApp(t);
+  const { body: offer } = await app.request('/api/offer');
+  const selection = app.selection(offer);
+  const sent = await send(app, selection, { phone: '+48 500 123 456' });
+  assert.equal(sent.status, 201);
+  const listPath = shopPath(selection.shopId, 'payment-links');
+  const replacement = await post(app, listPath + '/' + sent.body.checkout.id + '/replace', {
+    ...selection, email, phone: '',
+  }, staff);
+  assert.equal(replacement.status, 201);
+  assert.equal((await app.request(listPath, { headers: staff })).body[0].phone, null);
+
+  const { body: checkout } = await app.request('/api' + replacement.body.checkoutUrl);
+  const payment = await post(app, '/api/checkouts/' + checkout.id + '/payment', {
+    riderHeights: [176], acceptedTerms: true, termsVersion: checkout.termsVersion,
+  });
+  assert.equal(payment.status, 200);
+  const paymentId = payment.body.paymentUrl.split('/').at(-1);
+  await post(app, '/api/simulator/payments/' + paymentId + '/pay', {});
+  const { body: result } = await post(app, '/api/payment-notifications', { paymentId });
+  assert.equal(result.status, 'confirmed');
+  const { body: bookings } = await app.request('/api/staff/bookings', { headers: staff });
+  assert.deepEqual(bookings.map(({ id, email, phone }) => ({ id, email, phone })),
+    [{ id: result.bookingId, email, phone: null }]);
 });

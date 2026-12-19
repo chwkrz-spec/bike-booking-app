@@ -109,6 +109,7 @@ export function pickupControls(booking, saves, refreshShop) {
   if (booking.pickupAssignment) {
     const summary = document.createElement('p');
     const labels = booking.pickupAssignment.items.flatMap(({ units }) => units);
+    summary.dataset.control = 'pickup-assignment';
     summary.textContent = 'Wydane rowery: ' + labels.join(', ');
     return summary;
   }
@@ -117,6 +118,7 @@ export function pickupControls(booking, saves, refreshShop) {
   const details = document.createElement('details');
   const summary = document.createElement('summary');
   const form = document.createElement('form');
+  details.dataset.control = 'pickup';
   summary.textContent = 'Przydziel rowery';
   details.append(summary, form);
   const bikes = booking.allocatedItems.filter(({ kind }) => kind === 'bike');
@@ -132,55 +134,82 @@ export function pickupControls(booking, saves, refreshShop) {
   saves(form, async () => {
     const items = fields.map(({ itemId, inputs }) => ({ itemId, units: inputs.map((input) => input.value) }));
     await request('/api/staff/shops/' + booking.shopId + '/bookings/' + booking.id + '/pickup', { items });
-    await refreshShop();
+    await refreshShop?.();
     return 'Zapisano wydane rowery.';
   });
   return details;
 }
 
+export function equipmentReturnControl(booking, saves, { refreshShop, ownerDay = false } = {}) {
+  if (!booking.canReturn) return null;
+  const form = document.createElement('form');
+  form.dataset.control = 'return';
+  submit(form, ownerDay ? 'Potwierdź przyjęcie' : 'Potwierdź zwrot sprzętu');
+  saves(form, async () => {
+    if (!window.confirm('Czy cały sprzęt z rezerwacji wrócił do punktu?')) return;
+    const result = await request('/api/staff/shops/' + booking.shopId + '/bookings/' + booking.id + '/return',
+      ownerDay ? { reportExisting: true } : {});
+    await refreshShop?.();
+    if (result.alreadyReturned) return 'Przyjęcie już potwierdzone';
+    return ownerDay ? 'Zapisano przyjęcie sprzętu.' : 'Zapisano zwrot sprzętu.';
+  });
+  return form;
+}
+
+export function noShowControl(booking, saves, refreshShop) {
+  if (!booking.canMarkNoShow) return null;
+  const form = document.createElement('form');
+  form.dataset.control = 'no-show';
+  submit(form, 'Oznacz nieodebranie sprzętu');
+  saves(form, async () => {
+    if (!window.confirm('Czy sprzęt z rezerwacji pozostał nieodebrany? Rezerwacja zostanie zamknięta bez zwrotu przedpłaty.')) return;
+    await request('/api/staff/shops/' + booking.shopId + '/bookings/' + booking.id + '/no-show', {});
+    await refreshShop?.();
+    return 'Zapisano nieodebranie sprzętu.';
+  });
+  return form;
+}
+
 export function equipmentOperations(booking, stock, saves, refreshShop) {
   const controls = document.createDocumentFragment();
-  const path = '/api/staff/shops/' + booking.shopId + '/bookings/' + booking.id;
   const notice = (text) => {
     const paragraph = document.createElement('p');
     paragraph.textContent = text;
     controls.append(paragraph);
   };
-  const action = (label, endpoint, confirmation, success) => {
-    const form = document.createElement('form');
-    submit(form, label);
-    saves(form, async () => {
-      if (!window.confirm(confirmation)) return;
-      await request(path + endpoint, {});
-      await refreshShop();
-      return success;
-    });
-    controls.append(form);
-  };
-
   if (booking.overdue) notice('Sprzęt po terminie zwrotu');
   if (booking.equipmentReturn) notice('Sprzęt zwrócony · ' + formatInstant(booking.equipmentReturn.returnedAt));
-  if (booking.canReturn) {
-    action('Potwierdź zwrot sprzętu', '/return', 'Czy cały sprzęt z rezerwacji wrócił do punktu?', 'Zapisano zwrot sprzętu.');
-  }
-  if (booking.canMarkNoShow) {
-    action('Oznacz No-Show', '/no-show', 'Czy klient nie odebrał sprzętu? Rezerwacja zostanie zamknięta bez zwrotu przedpłaty.', 'Oznaczono No-Show.');
-  }
+  const equipmentReturn = equipmentReturnControl(booking, saves, { refreshShop });
+  if (equipmentReturn) controls.append(equipmentReturn);
+  const noShow = noShowControl(booking, saves, refreshShop);
+  if (noShow) controls.append(noShow);
+  controls.append(substitutionControls(booking, stock, saves, refreshShop));
+  return controls;
+}
 
+export function substitutionControls(booking, stock, saves, refreshShop) {
+  const controls = document.createDocumentFragment();
+  const path = '/api/staff/shops/' + booking.shopId + '/bookings/' + booking.id;
   for (const risk of booking.atRiskItems) {
-    notice('Zagrożona rezerwacja · ' + risk.name + ' · brakuje ' + risk.shortBy + ' szt.');
+    const notice = document.createElement('p');
+    notice.dataset.control = 'shortage-' + risk.itemId;
+    notice.textContent = 'Zagrożona rezerwacja · ' + risk.name + ' · brakuje ' + risk.shortBy + ' szt.';
+    controls.append(notice);
     const item = booking.allocatedItems.find(({ itemId }) => itemId === risk.itemId);
     const options = stock.filter(({ id, kind, quantity }) => id !== item.itemId && kind === item.kind && quantity > 0);
     if (!options.length) continue;
     const details = document.createElement('details');
     const summary = document.createElement('summary');
+    details.dataset.control = 'substitute-' + risk.itemId;
     summary.textContent = 'Uzgodnij zamiennik';
     const form = document.createElement('form');
+    form.dataset.revision = booking.substitutionRevision;
     const id = booking.id + '-' + item.itemId;
     const label = document.createElement('label');
     const select = document.createElement('select');
     label.htmlFor = select.id = 'substitute-' + id;
     label.textContent = 'Zamiennik';
+    select.required = true;
     select.replaceChildren(...options.map(({ name, id }) => new Option(name, id)));
     form.append(label, select);
     const quantity = field(form, 'substitute-quantity-' + id, 'Liczba sztuk');
@@ -190,14 +219,14 @@ export function equipmentOperations(booking, stock, saves, refreshShop) {
     quantity.value = risk.shortBy;
     submit(form, 'Zapisz uzgodniony zamiennik');
     saves(form, async () => {
-      if (!window.confirm('Czy klient zgodził się na ten zamiennik przy tej samej cenie rezerwacji?')) return;
+      if (!window.confirm('Czy osoba wynajmująca sprzęt zgodziła się na ten zamiennik przy tej samej cenie rezerwacji?')) return;
       await request(path + '/substitute', {
         fromItemId: item.itemId,
         toItemId: select.value,
         quantity: quantity.valueAsNumber,
         revision: booking.substitutionRevision,
       });
-      await refreshShop();
+      await refreshShop?.();
       return 'Zapisano uzgodniony zamiennik.';
     });
     details.append(summary, form);

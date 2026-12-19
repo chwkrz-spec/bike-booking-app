@@ -31,7 +31,7 @@ test('Panel pokazuje opóźnienie, pozwala odnotować zamiennik i zamknąć zwro
   const page = await browser.newPage({ httpCredentials: { username: 'obsluga', password: 'showcase-credentials' } });
   page.setDefaultTimeout(3000);
   page.on('dialog', (dialog) => dialog.accept());
-  await page.goto(app.origin + '/staff');
+  await page.goto(app.origin + '/staff?view=operations');
 
   const issued = page.getByRole('row').filter({ hasText: out });
   const upcoming = page.getByRole('row').filter({ hasText: affected });

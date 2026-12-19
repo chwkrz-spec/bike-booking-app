@@ -26,13 +26,38 @@
       <span id="session-identity"></span>
       <button id="logout-button" type="button" class="ghost-btn">Wyloguj</button>
     </div>
+    <p id="error" class="error" role="alert" hidden></p>
+    <p id="saved" role="status" hidden></p>
+    <p class="error" id="refund-case-error" role="alert" hidden></p>
+    <section class="booking-card" id="refund-case-detail" aria-labelledby="refund-case-title" hidden>
+      <h2 id="refund-case-title" tabindex="-1">Sprawa zwrotu środków</h2>
+      <a href="/staff?view=operations">Wróć do spraw zwrotów</a>
+      <div id="refund-case-content"></div>
+    </section>
+    <section class="booking-card" id="refund-cases" aria-labelledby="refund-cases-title" hidden>
+      <h2 id="refund-cases-title">Sprawy zwrotu środków</h2>
+      <ul id="refund-case-list"></ul>
+    </section>
     <section class="booking-card" id="bookings-card" aria-labelledby="page-title" hidden>
       <h1 id="page-title">Rezerwacje punktu</h1>
+      <a href="/staff/owner-day" id="owner-day-link" hidden>Plan dnia</a>
       <a href="/staff/owner-dashboard" id="owner-dashboard-link" hidden>Wyniki Partnera</a>
-      <p id="error" class="error" role="alert" hidden></p>
-      <p id="saved" role="status" hidden></p>
       <label for="staff-shop" id="staff-shop-label" hidden>Punkt</label>
       <select id="staff-shop" hidden></select>
+      <nav id="owner-settings-links" aria-label="Ustawienia" hidden>
+        <a data-shop-setting href="#shop-settings-title">Ustawienia punktu</a>
+        <a data-shop-setting href="#opening-hours-settings">Godziny otwarcia</a>
+        <a data-shop-setting href="#online-stock-settings">Pula online</a>
+        <a data-shop-setting href="#minimum-notice">Reguły rezerwacji</a>
+        <a data-shop-setting href="#owner-catalog">Oferta i cennik</a>
+        <a data-shop-setting href="#holiday-hours">Wyjątki godzin otwarcia</a>
+        <a data-shop-setting href="#shop-renter-copy">Treści dla klientów</a>
+        <a data-shop-setting href="#copy-shop-configuration">Kopiowanie konfiguracji</a>
+        <a href="#widget-branding-heading">Widżety rezerwacji</a>
+        <a href="#partner-title">Dane sprzedawcy</a>
+        <a href="#policy-admin">Polityka anulowania</a>
+        <a href="#member-admin">Konta pracowników</a>
+      </nav>
       <button id="refresh-bookings" type="button" class="secondary" hidden>Odśwież rezerwacje</button>
       <p id="no-shops" hidden>Brak przypisanych punktów.</p>
       <div id="unfulfilled-refunds" role="status"></div>
@@ -54,12 +79,16 @@
       </div>
     </section>
     <section class="booking-card" id="assisted-booking" aria-labelledby="assisted-title" hidden>
-      <h2 id="assisted-title">Rezerwacja przygotowana przez obsługę</h2>
+      <h2 id="assisted-title" tabindex="-1">Rezerwacja przygotowana przez obsługę</h2>
       <div id="staff-link-controls" hidden>
         <label for="staff-link-to-replace">Link do poprawienia</label>
         <select id="staff-link-to-replace"></select>
       </div>
-      <p id="staff-no-slots" hidden>Brak dostępnych terminów.</p>
+      <div id="staff-pickup-date-control" hidden>
+        <label for="staff-pickup-date">Data odbioru</label>
+        <input type="date" id="staff-pickup-date">
+      </div>
+      <p id="staff-no-slots" role="status" hidden>Brak dostępnych terminów.</p>
       <form id="staff-payment-link">
         <label for="staff-pickup">Termin odbioru</label>
         <select id="staff-pickup" required></select>
@@ -71,6 +100,8 @@
         </fieldset>
         <label for="staff-renter-email">Adres e-mail klienta</label>
         <input type="email" id="staff-renter-email" autocomplete="off" required maxlength="254">
+        <label for="staff-renter-phone">Numer telefonu (opcjonalnie)</label>
+        <input type="tel" id="staff-renter-phone" autocomplete="off" placeholder="+48 500 123 456">
         <div id="staff-language-controls" hidden>
           <label for="staff-checkout-language">Język wiadomości i płatności</label>
           <select id="staff-checkout-language" name="language"></select>
@@ -86,10 +117,10 @@
       </details>
     </section>
     <section class="booking-card" id="shop-admin" aria-labelledby="shop-settings-title" hidden>
-      <h2 id="shop-settings-title">Ustawienia punktu</h2>
-      <p>Dostępna pula online</p>
+      <h2 id="shop-settings-title" tabindex="-1">Ustawienia punktu</h2>
+      <h3 id="online-stock-settings" tabindex="-1">Dostępna pula online</h3>
       <ul id="staff-stock"></ul>
-      <details id="owner-catalog" hidden>
+      <details id="owner-catalog" tabindex="-1" hidden>
         <summary>Oferta i cennik</summary>
         <div id="staff-catalog"></div>
       </details>
@@ -124,7 +155,7 @@
           <input id="max-rental" name="maxRentalMinutes" type="number" min="30" required>
           <label for="turnaround-buffer">Bufor po zwrocie (minuty)</label>
           <input id="turnaround-buffer" name="turnaroundBufferMinutes" type="number" min="0" required>
-          <fieldset>
+          <fieldset id="opening-hours-settings" tabindex="-1">
             <legend>Godziny otwarcia</legend>
             <p class="hint">Wpisz przedziały w polskim czasie, np. 09:00–12:00, 13:00–17:30. Puste pole oznacza dzień zamknięty.</p>
             <div id="opening-hours"></div>
@@ -200,7 +231,8 @@
       <div id="widget-list" class="widget-list"></div>
     </section>
     <section class="booking-card" id="member-admin" aria-labelledby="member-title" hidden>
-      <h2 id="member-title">Pracownicy</h2>
+      <a href="/staff/owner-day" id="member-return-link" hidden>Wróć do Planu dnia</a>
+      <h2 id="member-title" tabindex="-1">Pracownicy</h2>
       <form id="create-member">
         <label for="member-login">Login pracownika</label>
         <input id="member-login" name="username" required minlength="3" maxlength="50" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false">

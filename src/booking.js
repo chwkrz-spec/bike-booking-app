@@ -1,3 +1,4 @@
+import { openOwnerDay, openOwnerShops } from './owner-day.js';
 import { openEmailOutbox } from './email-delivery.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
@@ -13,6 +14,7 @@ import { openCancellationPolicies } from './cancellation-policy.js';
 import { openRefunds } from './refunds.js';
 import { category } from './catalog.js';
 import { openOwnerDashboard } from './owner-dashboard.js';
+import { openOwnerPayments, openPaymentFinances } from './owner-payments.js';
 import { OperationError } from './operation-error.js';
 import { openPayments, paymentUrl } from './payments.js';
 import { openShopManagement } from './shop-management.js';
@@ -26,14 +28,19 @@ const withdrawnTerms = 'English rental terms are no longer available.';
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const internationalPhone = /^\+[1-9]\d{0,3}[\s-]+(?!0)[1-9][\d ()-]*$/;
 
-function renterDetails(input, bikeCount, phoneRequired) {
-  const email = renterEmail(input.email);
-  const phone = typeof input.phone === 'string' ? input.phone.trim() : '';
-  const riderHeights = input.riderHeights === undefined ? [input.riderHeight] : input.riderHeights;
-  const phoneDigits = phone.replace(/[^0-9]/g, '').length;
-  if ((phoneRequired || input.phone !== undefined) && (!internationalPhone.test(phone) || phoneDigits < 7 || phoneDigits > 15)) {
+function renterPhone(value, required = true) {
+  const phone = typeof value === 'string' ? value.trim() : value;
+  if (!required && (phone == null || phone === '')) return null;
+  if (typeof phone !== 'string' || !internationalPhone.test(phone) || !/^\d{7,15}$/.test(phone.replace(/\D/g, ''))) {
     throw new OperationError(400, 'Podaj prawidłowy numer telefonu.');
   }
+  return phone;
+}
+
+function renterDetails(input, bikeCount, staffContact) {
+  const email = staffContact ? staffContact.email : renterEmail(input.email);
+  const phone = staffContact ? staffContact.phone : renterPhone(input.phone);
+  const riderHeights = input.riderHeights === undefined ? [input.riderHeight] : input.riderHeights;
   if (!Array.isArray(riderHeights) || riderHeights.length !== bikeCount ||
       riderHeights.some((height) => !Number.isInteger(height) || height < 50 || height > 250)) {
     throw new OperationError(400, 'Podaj jeden wzrost w centymetrach dla każdego roweru (50–250).');
@@ -170,7 +177,7 @@ export function openBooking({
     ? resumes.armExpiry(key.slice('checkout-resume/'.length), time) : null });
   const auditLog = openAuditLog(db, { now });
   const management = openShopManagement(db, { staffPassword, demoOwners, transaction, now, auditLog });
-  const refunds = openRefunds(db);
+  const refunds = openRefunds(db, transaction);
   const amendments = openBookingAmendments(db, refunds);
   const payments = openPayments(db, refunds, stripe, now, transaction, reconcilePayment, (refund, time) => {
     cancellations.coverFailedRefund(refund, time);
@@ -370,8 +377,8 @@ export function openBooking({
       AND (c.status = 'confirmed' OR (c.status IN ('held', 'payment') AND c.deadline > ?))
   `);
   const insertCheckout = db.prepare(`
-    INSERT INTO checkouts (id, request_id, shop_id, category_id, pickup_at, return_at, total, status, deadline)
-    VALUES (?, ?, ?, ?, ?, ?, ?, 'held', ?)
+    INSERT INTO checkouts (id, request_id, shop_id, category_id, pickup_at, return_at, total, status, deadline, phone)
+    VALUES (?, ?, ?, ?, ?, ?, ?, 'held', ?, ?)
   `);
   const insertCart = db.prepare('INSERT INTO checkout_carts (checkout_id, items) VALUES (?, ?)');
   const recordHeights = db.prepare('UPDATE checkout_carts SET rider_heights = ? WHERE checkout_id = ?');
@@ -573,10 +580,14 @@ export function openBooking({
     return { ...state, total, revision, quoteVersion, priceDifference: total - row.total, canApprove: total === row.total };
   }
 
-  function persistHold({ shopId, pickupAt, returnAt, total, items }, time, { requestId, channel, language, deadline }) {
+  function persistHold({ shopId, pickupAt, returnAt, total, items }, time, {
+    requestId, channel, language, deadline, phone = null,
+  }) {
     const id = randomUUID();
     const firstBike = items.find(({ kind }) => kind === 'bike').itemId;
-    insertCheckout.run(id, requestId ?? null, shopId, firstBike, pickupAt, returnAt, total, deadline ?? (time + holdDuration));
+    insertCheckout.run(
+      id, requestId ?? null, shopId, firstBike, pickupAt, returnAt, total, deadline ?? (time + holdDuration), phone,
+    );
     insertCart.run(id, JSON.stringify(items));
     if (language !== 'pl') storeLanguage.run(id, language);
     policies.rememberInitialTerms(id, shopId, channel, language);
@@ -584,7 +595,7 @@ export function openBooking({
   }
 
   function reserveSelection({ shopId, categoryId, slotId, returnAt, items }, time, {
-    requestId, channel = 'widget', excludeCheckoutId, language = 'pl', deadline,
+    requestId, channel = 'widget', excludeCheckoutId, language = 'pl', deadline, phone,
   } = {}) {
     const inventory = management.inventory(shopId);
     const selected = selectionItems(items, categoryId, inventory);
@@ -612,7 +623,7 @@ export function openBooking({
     }
     const cart = pricingForPickup(calendar, slot.pickupAt, inventory).cart(slot.returnAt, selected);
     const total = cart.reduce((sum, item) => sum + item.quantity * item.unitTotal, 0);
-    return persistHold({ shopId, ...slot, total, items: cart }, time, { requestId, channel, language, deadline });
+    return persistHold({ shopId, ...slot, total, items: cart }, time, { requestId, channel, language, deadline, phone });
   }
 
   function staffPaymentLink(shopId, id) {
@@ -777,8 +788,11 @@ export function openBooking({
     return { status: 'confirmed', bookingId };
   }
 
-  const ownerDashboard = openOwnerDashboard(db, {
-    management, refunds, now,
+  const paymentFinances = openPaymentFinances(db, refunds);
+  const activeRefundCasesFor = (shopId) => refunds.cases.list([shopId], { activeOnly: true });
+  const ownerPayments = openOwnerPayments({ management, paymentFinances, activeRefundCasesFor, now });
+  const ownerDashboard = openOwnerDashboard({
+    management, paymentFinances, now,
     bookingsFor: (shopId) => listBookings.all(shopId).map((saved) => {
       const row = amendedBooking(saved);
       return {
@@ -790,6 +804,26 @@ export function openBooking({
       };
     }),
   });
+
+  function ownerDayBookings(shopId, time) {
+    let stock;
+    return listBookings.all(shopId).map((saved) => {
+      const row = amendedBooking(saved);
+      const atRiskItems = time !== undefined && row.pickup_at > time && row.status === 'confirmed' && !row.assigned_items
+        ? riskItems(row, time, stock ??= confirmedStock(shopId, time)) : [];
+      return {
+        id: row.booking_id, status: row.status, pickupAt: row.pickup_at, returnAt: row.return_at,
+        pickedUpAt: row.assigned_at, returnedAt: row.returned_at, atRiskItems,
+        closedAt: () => cancellations.recordedAt(row.booking_id),
+        scheduleHistory: () => row.amendment_revision ? amendments.scheduleHistory(saved) : null,
+        renter: { email: row.email || null, phone: row.phone || null },
+        items: allocatedItems(row).map(({ kind, name, quantity }) => ({ kind, name, quantity })),
+      };
+    });
+  }
+
+  const ownerDay = openOwnerDay({ management, activeRefundCasesFor, now, bookingsFor: ownerDayBookings });
+  const ownerShops = openOwnerShops({ management, paymentFinances, now, bookingsFor: ownerDayBookings });
 
   function startPaymentForCheckout(id, input) {
     const time = now();
@@ -808,9 +842,9 @@ export function openBooking({
     if (payment) return withPaymentId(describeCheckout(current, time, payment), payment.id);
 
     const link = assisted.get(current.id);
-    const details = link ? { ...input, email: link.recipient } : input;
+    const staffContact = link && { email: link.recipient, phone: current.phone };
     const count = bikeCount(current);
-    const { email, phone, riderHeights } = renterDetails(details, count, !link);
+    const { email, phone, riderHeights } = renterDetails(input, count, staffContact);
     const terms = policies.accept(current, input.termsVersion, link ? 'staff' : 'widget', languageOf(current));
     const paymentId = randomUUID();
     payments.create(paymentId, id);
@@ -818,17 +852,21 @@ export function openBooking({
     recordHeights.run(JSON.stringify(riderHeights), id);
     if (!link) {
       if (input.requestResumeLink === true) {
-        resumes.schedule(id, { ...details, email, phone, riderHeights }, count);
+        resumes.schedule(id, { ...input, email, phone, riderHeights }, count);
         scheduleResumeFlush();
       } else {
         resumes.cancelRequest(id);
-        resumes.save(id, { ...details, email, phone, riderHeights }, count);
+        resumes.save(id, { ...input, email, phone, riderHeights }, count);
       }
     }
     return withPaymentId(describeCheckout(checkout(id), time, checkoutPayment.get(id)), paymentId);
   }
 
   return {
+    ownerDay: (actor, shopId, date, detail) => transaction(() => ownerDay(actor, shopId, date, detail), { readOnly: true }),
+    ownerShops: (actor) => transaction(() => ownerShops(actor), { readOnly: true }),
+    refundCases: refunds.cases,
+    ownerPayments: (actor, shopId) => transaction(() => ownerPayments(actor, shopId), { readOnly: true }),
     ownerDashboard: (actor, filters) => transaction(() => ownerDashboard(actor, filters), { readOnly: true }),
     management,
     cancellationPolicy: (actor, input) => transaction(() => policies.settings(actor, input)),
@@ -966,7 +1004,8 @@ export function openBooking({
       const time = now();
       const includePaymentUrl = usesSimulatorForShop(shopId);
       return pendingStaffLinks.all(shopId, time).map((row) => ({
-        ...checkoutSummary(row, time, undefined, { includePaymentUrl }), email: row.recipient, language: row.language,
+        ...checkoutSummary(row, time, undefined, { includePaymentUrl }),
+        email: row.recipient, phone: row.phone, language: row.language,
       }));
     },
     sendStaffPaymentLink(actor, shopId, input, replacingId) {
@@ -976,6 +1015,7 @@ export function openBooking({
         const { requestId, language = original?.link.language ?? 'pl' } = input;
         validateRequestId(requestId);
         const email = renterEmail(input.email);
+        const phone = renterPhone(input.phone, false);
         const time = now();
         const operation = replacingId ? 'staff-replace:' + replacingId : 'staff';
         const key = requestId && operation + ':' + actor.username + ':' + requestId;
@@ -989,12 +1029,15 @@ export function openBooking({
           if (link.recipient !== email || link.language !== language) {
             throw new OperationError(409, 'Ta próba dotyczy innego odbiorcy lub języka.');
           }
+          if ((retry.phone || null) !== phone) {
+            throw new OperationError(409, 'Ta próba dotyczy innego numeru telefonu.');
+          }
           return assisted.delivery(describeCheckout(retry, time, checkoutPayment.get(retry.id)), demo);
         }
         if (original) requireReplaceable(original.row);
         assisted.validateLanguage(shopId, language);
         const row = reserveSelection(selection, time, {
-          requestId: key, channel: 'staff', excludeCheckoutId: replacingId, language,
+          requestId: key, channel: 'staff', excludeCheckoutId: replacingId, language, phone,
         });
         const { shop } = management.publicShop(shopId);
         const summary = checkoutSummary(row, time, undefined, { includePaymentUrl });
@@ -1307,16 +1350,34 @@ export function openBooking({
         return { allocatedItems: items, substitutionRevision: revision + 1 };
       });
     },
-    returnEquipment(actor, shopId, bookingId) {
+    returnEquipment(actor, shopId, bookingId, { reportExisting = false } = {}) {
       return transaction(() => {
         const row = staffBooking(actor, shopId, bookingId);
-        if (row.returned_at !== null) return equipmentReturn(row);
+        if (row.returned_at !== null) {
+          const result = equipmentReturn(row);
+          return reportExisting ? { ...result, alreadyReturned: true } : result;
+        }
         if (row.status !== 'confirmed' || !row.assigned_items) {
           throw new OperationError(409, 'Zwrot można odnotować po wydaniu sprzętu.');
         }
         recordReturn.run(bookingId, actor.username, now());
         return equipmentReturn(selectStaffBooking.get(shopId, bookingId));
       });
+    },
+    staffRefundCases(actor) {
+      return refunds.cases.list(management.shops(actor).map(({ id }) => id));
+    },
+    staffRefundCase(actor, caseId) {
+      return refunds.cases.detail(caseId, management.shops(actor).map(({ id }) => id));
+    },
+    staffPendingRefunds(actor) {
+      return refunds.cases.listPending(management.shops(actor).map(({ id }) => id));
+    },
+    updateStaffRefundCase(actor, caseId, action, message) {
+      const shopIds = management.shops(actor).map(({ id }) => id);
+      return action === 'report'
+        ? refunds.cases.report(caseId, shopIds, actor.username, now(), message)
+        : refunds.cases.addNote(caseId, shopIds, actor.username, now(), message);
     },
     unfulfilledRefunds(actor, shopId) {
       management.accessible(actor, shopId);

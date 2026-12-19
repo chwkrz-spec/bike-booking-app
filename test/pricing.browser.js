@@ -11,8 +11,8 @@ test('Właściciel zmienia cennik punktu, a widżet wyświetla nową najniższą
     httpCredentials: { username: 'obsluga', password: 'showcase-credentials' },
   });
   owner.setDefaultTimeout(5000);
-  await owner.goto(app.origin + '/staff');
-  await owner.getByText('Oferta i cennik', { exact: true }).click();
+  await owner.goto(app.origin + '/staff?view=operations');
+  await owner.getByRole('region', { name: 'Ustawienia punktu' }).getByText('Oferta i cennik', { exact: true }).click();
   await owner.locator('summary').filter({ hasText: /^Rower turystyczny$/ }).click();
   const rates = owner.getByRole('form', { name: 'Cennik – Rower turystyczny' });
   await rates.getByLabel('Stawka godzinowa (PLN)').fill('25');

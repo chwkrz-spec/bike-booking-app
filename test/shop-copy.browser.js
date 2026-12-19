@@ -9,13 +9,13 @@ test('Właściciel kopiuje ustawienia w panelu i publikuje widżet nowego punktu
   t.after(() => browser.close());
   const owner = await browser.newPage({ httpCredentials: { username: 'obsluga', password: 'showcase-credentials' } });
   owner.setDefaultTimeout(5000);
-  await owner.goto(app.origin + '/staff');
+  await owner.goto(app.origin + '/staff?view=operations');
   await owner.getByLabel('Minimalne wyprzedzenie (minuty)').fill('60');
   await owner.getByLabel('Wyjątki według daty').fill('2027-01-15 11:00–12:00');
   await owner.getByRole('button', { name: 'Zapisz ustawienia punktu' }).click();
   await owner.getByText('Zapisano ustawienia punktu.', { exact: true }).waitFor();
 
-  await owner.getByText('Oferta i cennik', { exact: true }).click();
+  await owner.getByRole('region', { name: 'Ustawienia punktu' }).getByText('Oferta i cennik', { exact: true }).click();
   await owner.locator('summary').filter({ hasText: /^Rower turystyczny$/ }).click();
   const rates = owner.getByRole('form', { name: 'Cennik – Rower turystyczny' });
   await rates.getByLabel('Stawka godzinowa (PLN)').fill('32');

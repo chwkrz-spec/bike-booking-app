@@ -1,6 +1,7 @@
 import { amendedBooking } from './booking-amendments.js';
 import { cancellationRefund } from './cancellation-policy.js';
 import { OperationError } from './operation-error.js';
+import { failedRefundCoverageKey } from './refunds.js';
 import { renterItem, renterShop } from './renter-language.js';
 import { generateToken, hashToken, tokenPattern } from './tokens.js';
 
@@ -153,7 +154,7 @@ export function openBookingCancellations(db, {
       const amount = Math.min(refund.amount, refunds.remaining(paymentId, cancellation.total));
       if (amount === 0) return;
       refunds.start(payments.get(paymentId), {
-        key: 'partner-cancellation-after-failure:' + refund.id, reason: 'partner-cancellation', amount, time,
+        key: failedRefundCoverageKey(refund.id), reason: 'partner-cancellation', amount, time,
         approvedBy: refunds.getByKey(paymentId, 'whole-booking-cancellation')?.approvedBy,
       });
     },
@@ -183,6 +184,9 @@ export function openBookingCancellations(db, {
       const booking = find(staffBooking, id);
       if (booking.shop_id !== shopId) throw new OperationError(404, 'Nie znaleziono rezerwacji.');
       return cancel(booking, now(), 'no-show', { actor });
+    },
+    recordedAt(bookingId) {
+      return readCancellation.get(bookingId)?.cancelled_at ?? null;
     },
     staffSummary(actor, booking, time) {
       const { canRefund } = management.accessible(actor, booking.shop_id);

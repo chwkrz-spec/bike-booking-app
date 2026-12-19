@@ -9,7 +9,7 @@ test('Obsługa wysyła link, a gość potwierdza rezerwację w tym samym oknie c
   t.after(() => browser.close());
   const staff = await browser.newPage({ httpCredentials: { username: 'obsluga', password: 'showcase-credentials' } });
   staff.setDefaultTimeout(5000);
-  await staff.goto(app.origin + '/staff');
+  await staff.goto(app.origin + '/staff?view=operations');
   const form = staff.getByRole('region', { name: 'Rezerwacja przygotowana przez obsługę' });
   await form.getByLabel('Termin odbioru').selectOption('2027-01-15T14:00:00.000Z');
   await form.getByLabel('Termin zwrotu').selectOption('2027-01-15T15:30:00.000Z');
@@ -38,20 +38,23 @@ test('Obsługa wysyła link, a gość potwierdza rezerwację w tym samym oknie c
   await renter.getByRole('link', { name: 'Zobacz rezerwację' }).waitFor();
   await staff.getByRole('button', { name: 'Odśwież rezerwacje' }).click();
   await staff.getByRole('cell').filter({ hasText: '178 cm' }).waitFor();
+  await staff.getByRole('cell', { name: 'obsluga@example.test', exact: true }).waitFor();
 });
 
-test('Obsługa poprawia wysłany link w panelu, a klient może zapłacić przez aktualny link', async (t) => {
+test('Obsługa może poprawić i usunąć telefon, a rezerwacja przyjmuje kontakt z opłaconego linku', async (t) => {
   const app = await startTestApp(t);
   const browser = await chromium.launch();
   t.after(() => browser.close());
   const staff = await browser.newPage({ httpCredentials: { username: 'obsluga', password: 'showcase-credentials' } });
   staff.setDefaultTimeout(5000);
-  await staff.goto(app.origin + '/staff');
+  await staff.goto(app.origin + '/staff?view=operations');
   const form = staff.getByRole('region', { name: 'Rezerwacja przygotowana przez obsługę' });
   await form.getByLabel('Termin odbioru').selectOption('2027-01-15T14:00:00.000Z');
   await form.getByLabel('Termin zwrotu').selectOption('2027-01-15T15:30:00.000Z');
   await form.getByLabel('Rower turystyczny').fill('1');
   await form.getByLabel('Adres e-mail klienta').fill('korekta@example.test');
+  const phone = form.getByLabel('Numer telefonu');
+  await phone.fill('+48 500 123 456');
   await form.getByRole('button', { name: 'Wyślij link do płatności' }).click();
   const link = form.getByRole('link', { name: 'Otwórz prywatny link' });
   await link.waitFor();
@@ -61,12 +64,23 @@ test('Obsługa poprawia wysłany link w panelu, a klient może zapłacić przez 
   await form.getByLabel('Link do poprawienia').selectOption({ index: 1 });
   await form.getByText('40,00 PLN').waitFor();
   assert.equal(await form.getByLabel('Adres e-mail klienta').inputValue(), 'korekta@example.test');
+  assert.equal(await phone.inputValue(), '+48 500 123 456');
+  await phone.fill('+48 600 234 567');
   await form.getByLabel('Termin zwrotu').selectOption('2027-01-15T16:30:00.000Z');
   await form.getByText('60,00 PLN').waitFor();
   await form.getByRole('button', { name: 'Wyślij poprawiony link' }).click();
   await link.waitFor();
+  const updatedUrl = await link.getAttribute('href');
+  assert.notEqual(updatedUrl, originalUrl);
+  await staff.reload();
+  await form.getByLabel('Link do poprawienia').selectOption({ index: 1 });
+  await form.getByText('60,00 PLN').waitFor();
+  assert.equal(await phone.inputValue(), '+48 600 234 567');
+  await phone.clear();
+  await form.getByRole('button', { name: 'Wyślij poprawiony link' }).click();
+  await link.waitFor();
   const replacementUrl = await link.getAttribute('href');
-  assert.notEqual(replacementUrl, originalUrl);
+  assert.notEqual(replacementUrl, updatedUrl);
 
   const renter = await browser.newPage();
   renter.setDefaultTimeout(5000);
@@ -81,4 +95,6 @@ test('Obsługa poprawia wysłany link w panelu, a klient może zapłacić przez 
   await renter.getByRole('button', { name: 'Zasymuluj płatność' }).click();
   await renter.getByRole('link', { name: 'Wróć do rezerwacji' }).click();
   await renter.getByText('Rezerwacja potwierdzona.').waitFor();
+  await staff.getByRole('button', { name: 'Odśwież rezerwacje' }).click();
+  await staff.getByRole('cell', { name: 'korekta@example.test', exact: true }).waitFor();
 });

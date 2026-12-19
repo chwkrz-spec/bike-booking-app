@@ -1,4 +1,8 @@
 import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { staffAuthorization, startTestApp } from './support.js';
 
@@ -76,7 +80,8 @@ test('Zmiana 74-godzinnej rezerwacji zwraca 240 PLN za zdjęty rower i od razu z
 });
 
 test('Zmiana rozlicza część opłaty po 24 godzinach i pokazuje odrzucony zwrot wybranych opłat', async (t) => {
-  const app = await startTestApp(t, { date: '2027-01-16T08:00:00.000Z', allowSimulatedRefunds: true });
+  const operatorToken = 'refund-operator-test';
+  const app = await startTestApp(t, { date: '2027-01-16T08:00:00.000Z', allowSimulatedRefunds: true, operatorToken });
   await configure(app, allDay, { hourlyRate: 2_000, dayRate: null, fullDayRate: null });
   const booking = await book(app, [...twoBikes, { itemId: helmet, quantity: 2 }], pickupAt, '2027-01-17T10:00:00.000Z');
   const path = amendment(booking.bookingId);
@@ -103,6 +108,13 @@ test('Zmiana rozlicza część opłaty po 24 godzinach i pokazuje odrzucony zwro
   assert.equal(cancellation.body.cancellationRefund, updated.total);
   const { body: history } = await app.request(historyPath(booking.bookingId), { headers: owner });
   assert.deepEqual(history.map(({ status, amount }) => [status, amount]), [['failed', 500], ['completed', updated.total]]);
+  const refundCase = await app.request('/api/operator/refund-cases/' + approved.refund.id, {
+    headers: { Authorization: 'Bearer ' + operatorToken },
+  });
+  assert.equal(refundCase.body.status, 'closed');
+  assert.equal(refundCase.body.remainingAmount, 0);
+  assert.equal(refundCase.body.financialStatus, 'completed');
+  assert.equal(refundCase.body.attempts[1].appliedAmount, 500);
 });
 
 test('Tylko obsługa z uprawnieniem do zwrotów w punkcie zatwierdza zmianę przy odbiorze', async (t) => {
@@ -183,7 +195,8 @@ test('Po zamianie roweru przy odbiorze zwrot nadal odnosi się do pierwotnie op�
 });
 
 test('Anulowanie przez Partnera uzupełnia pełny zwrot po odrzuceniu oczekującego zwrotu przy odbiorze', async (t) => {
-  const app = await startTestApp(t, { date: '2027-01-16T08:00:00.000Z', allowSimulatedRefunds: true });
+  const operatorToken = 'refund-operator-test';
+  const app = await startTestApp(t, { date: '2027-01-16T08:00:00.000Z', allowSimulatedRefunds: true, operatorToken });
   await configure(app, allDay, { hourlyRate: 2_000, dayRate: null, fullDayRate: 10_000 });
   const booking = await book(app, twoBikes);
   app.advance(60);
@@ -206,6 +219,18 @@ test('Anulowanie przez Partnera uzupełnia pełny zwrot po odrzuceniu oczekując
     post(app, resolvePath, { status: 'failed' }), post(app, resolvePath, { status: 'failed' }),
   ]);
   assert.deepEqual(resolutions.map(({ body }) => body.status), ['failed', 'failed']);
+  const registryPath = '/api/operator/refund-cases';
+  const headers = { Authorization: 'Bearer ' + operatorToken };
+  const registry = await app.request(registryPath, { headers });
+  assert.equal(registry.status, 200);
+  assert.deepEqual(registry.body.map(({ bookingId, amount, remainingAmount, status }) => ({ bookingId, amount, remainingAmount, status })), [
+    { bookingId: booking.bookingId, amount: 24_000, remainingAmount: 0, status: 'closed' },
+  ]);
+  const detail = await app.request(registryPath + '/' + approval.body.refund.id, { headers });
+  assert.equal(detail.body.financialStatus, 'completed');
+  assert.equal(detail.body.remainingAmount, 0);
+  assert.equal((await post(app, resolvePath, { status: 'failed' })).status, 200);
+  assert.deepEqual(await app.request(registryPath + '/' + approval.body.refund.id, { headers }), detail);
 
   const { body: history } = await app.request(historyPath(booking.bookingId), { headers: owner });
   assert.deepEqual(history.map(({ reason, status, amount }) => [reason, status, amount]), [
@@ -219,4 +244,67 @@ test('Anulowanie przez Partnera uzupełnia pełny zwrot po odrzuceniu oczekując
   const { body: confirmation } = await app.request(booking.checkout + '/confirmation');
   const { body: renterView } = await app.request('/api' + confirmation.bookingUrl.replace('/booking/', '/bookings/'));
   assert.equal(renterView.cancellationRefund, initial.body.total);
+});
+
+test('Potwierdzenia częściowe rozliczają właściwą sprawę tylko raz', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'refund-case-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const databasePath = join(directory, 'booking.db');
+  const operatorToken = 'refund-operator-test';
+  const app = await startTestApp(t, {
+    databasePath, date: '2027-01-16T08:00:00.000Z', allowSimulatedRefunds: true, operatorToken,
+  });
+  await configure(app, allDay, { hourlyRate: 2_000, dayRate: null, fullDayRate: 10_000 });
+  const { paymentId } = await book(app, twoBikes);
+
+  // The simulator confirms outcomes through HTTP. Seed the prior payout requests because
+  // the register itself does not initiate a partial retry.
+  const db = new DatabaseSync(databasePath);
+  try {
+    const seedRequest = db.prepare(`INSERT INTO refund_requests
+      (id, payment_id, request_key, amount, original_amount, original_commission, platform_debit, reason, requested_at, status)
+      SELECT ?, p.id, ?, ?, c.total, ROUND(c.total / 20.0), ?, 'pickup-amendment', ?, 'pending'
+      FROM payments p JOIN checkouts c ON c.id = p.checkout_id WHERE p.id = ?`);
+    const time = Date.parse(pickupAt);
+    for (const [id, amount] of [['first', 12_000], ['independent', 9_000], ['partial', 8_000], ['balance', 4_000]]) {
+      seedRequest.run(id, id, amount, amount / 20, time, paymentId);
+    }
+    db.prepare('INSERT INTO refund_allocations VALUES (?, ?, ?), (?, ?, ?)')
+      .run('partial', 'first', 8_000, 'balance', 'first', 4_000);
+  } finally {
+    db.close();
+  }
+
+  const resolve = async (id, status) => {
+    assert.equal((await post(app, '/api/simulator/refunds/' + id, { status })).status, 200);
+  };
+  const registry = '/api/operator/refund-cases';
+  const read = path => app.request(path, { headers: { Authorization: 'Bearer ' + operatorToken } });
+  const detail = async id => {
+    const result = await read(registry + '/' + id);
+    assert.equal(result.status, 200);
+    return result.body;
+  };
+
+  await resolve('first', 'failed');
+  await resolve('independent', 'failed');
+  const independent = await detail('independent');
+  assert.equal(independent.status, 'open');
+  assert.equal(independent.remainingAmount, 9_000);
+  await resolve('partial', 'completed');
+  const partial = await detail('first');
+  assert.equal(partial.amount, 12_000);
+  assert.equal(partial.remainingAmount, 4_000);
+  assert.equal(partial.status, 'open');
+  await resolve('partial', 'completed');
+  assert.deepEqual(await detail('first'), partial);
+  await resolve('balance', 'completed');
+  const settled = await detail('first');
+  assert.equal(settled.status, 'closed');
+  assert.equal(settled.financialStatus, 'completed');
+  assert.equal(settled.remainingAmount, 0);
+  assert.deepEqual(await detail('independent'), independent);
+  assert.deepEqual((await read(registry)).body.map(({ id, status, remainingAmount }) => [id, status, remainingAmount]), [
+    ['first', 'closed', 0], ['independent', 'open', 9_000],
+  ]);
 });

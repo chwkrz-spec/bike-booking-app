@@ -1,0 +1,292 @@
+.owner-day {
+  background: #f3f7f4;
+}
+
+.day-layout {
+  width: min(100% - 2rem, 76rem);
+  margin: 0 auto;
+  padding-block: 1.25rem 3rem;
+}
+
+.day-header,
+.day-header nav {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 1rem;
+}
+
+.day-header {
+  justify-content: space-between;
+  padding-bottom: 1.25rem;
+  border-bottom: 1px solid #d5e0d9;
+  margin-bottom: 1.5rem;
+}
+
+.owner-day .session-bar {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.day-header nav a {
+  color: #173c30;
+  font-weight: 600;
+  padding: .3rem 0;
+}
+
+.day-header nav [aria-current] {
+  border-bottom: 2px solid currentColor;
+  text-decoration: none;
+}
+
+.day-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: end;
+  flex-wrap: wrap;
+  gap: 1rem;
+  margin-bottom: 1.25rem;
+}
+
+.day-heading p {
+  margin-bottom: 0;
+  color: #475f54;
+}
+
+.day-heading select {
+  max-width: min(20rem, 85vw);
+}
+
+.day-counts {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: .75rem;
+  margin-bottom: 1.25rem;
+}
+
+.day-card {
+  background: white;
+  border: 1px solid #d5e0d9;
+  border-radius: 1rem;
+  padding: 1.125rem;
+  box-shadow: 0 2px 4px #16342208;
+}
+
+.day-counts strong {
+  display: block;
+  font-size: 1.65rem;
+}
+
+.day-count-late {
+  color: white;
+  background: #163f34;
+  border-color: #163f34;
+}
+
+#payments-shop-content > section + section {
+  margin-top: 1.25rem;
+}
+
+.day-workspace,
+.day-sidebar {
+  display: grid;
+  align-items: start;
+  gap: 1.25rem;
+}
+
+@media (min-width: 900px) {
+  .day-workspace {
+    grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+  }
+}
+
+.day-operation-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+
+.day-operation {
+  display: flex;
+  justify-content: space-between;
+  align-items: start;
+  flex-wrap: wrap;
+  gap: .5rem 1rem;
+  border-top: 1px solid #d5e0d9;
+  padding: .9rem .75rem;
+}
+
+.day-operation-late {
+  background: #e2f2e9;
+  border-inline-start: 4px solid #68a98c;
+}
+
+.day-operation h3,
+.day-status {
+  overflow-wrap: anywhere;
+  margin: 0 0 .25rem;
+}
+
+.day-operation h3 {
+  font-size: 1rem;
+}
+
+.day-status {
+  color: #34554a;
+}
+
+.day-equipment,
+#day-details-contact {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: .25rem .5rem;
+  margin: 0 0 .5rem;
+}
+
+.day-equipment dt,
+#day-details-contact dt {
+  font-weight: 600;
+}
+
+.day-equipment dd,
+#day-details-contact dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+#day-details {
+  border: 0;
+  border-radius: 1rem;
+  padding: 1.5rem;
+  width: min(30rem, calc(100vw - 2rem));
+}
+
+#day-details::backdrop {
+  background: #0b211b66;
+}
+
+@media (max-width: 700px) {
+  .day-counts {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.day-navigation,
+.day-calendar-heading {
+  display: flex;
+  align-items: center;
+  gap: .5rem;
+}
+
+.day-navigation {
+  flex-wrap: wrap;
+  margin-bottom: 1.25rem;
+}
+
+#day-calendar {
+  border: 0;
+  border-radius: 1rem;
+  padding: 1rem;
+  width: min(24rem, calc(100vw - 2rem));
+}
+
+#day-calendar::backdrop {
+  background: #0b211b66;
+}
+
+.day-calendar-heading {
+  justify-content: space-between;
+  margin-bottom: .75rem;
+}
+
+.day-calendar-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: .25rem;
+  text-align: center;
+}
+
+.day-calendar-grid button {
+  padding: .5rem 0;
+}
+
+.day-calendar-grid button[aria-pressed="true"] {
+  outline: 2px solid #244c3c;
+  outline-offset: -2px;
+}
+
+.day-calendar-grid button[aria-current="date"] {
+  text-decoration: underline;
+}
+
+#day-calendar form {
+  margin-top: 1rem;
+}
+
+#day-details-timing dt {
+  font-weight: 600;
+}
+
+#day-details-timing dd {
+  margin-inline-start: 0;
+}
+
+.payments-totals {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1.25rem 3rem;
+}
+
+.payments-totals strong {
+  display: block;
+  margin-top: .25rem;
+  font-size: 1.5rem;
+}
+
+.shops-grid,
+.shop-metrics {
+  display: grid;
+  gap: 1rem;
+}
+
+.shops-grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 28rem), 1fr));
+  align-items: start;
+}
+
+.shops-grid h2 {
+  overflow-wrap: anywhere;
+}
+
+.shop-metrics {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
+  margin-bottom: 1.25rem;
+}
+
+.shop-metrics strong {
+  display: block;
+  margin-top: .25rem;
+}
+
+#day-search {
+  border: 0;
+  border-radius: 1rem;
+  padding: 1.25rem;
+  width: min(28rem, calc(100vw - 2rem));
+}
+
+#day-search::backdrop {
+  background: #0b211b66;
+}
+
+#day-search-results {
+  list-style: none;
+  padding: 0;
+}
+
+#day-search-results a {
+  display: block;
+  padding: .5rem;
+  border-top: 1px solid #d5e0d9;
+  color: #173c30;
+}

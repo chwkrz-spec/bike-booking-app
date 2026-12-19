@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Plan dnia</title>
+  <link rel="stylesheet" href="/assets/styles.css">
+  <link rel="stylesheet" href="/assets/owner-day.css">
+  <script type="module" src="/assets/owner-day.js"></script>
+</head>
+<body class="owner-day">
+  <main class="day-layout">
+    <section class="booking-card" id="login-card" aria-labelledby="login-title" hidden>
+      <h1 id="login-title">Logowanie do panelu</h1>
+      <p id="login-error" class="error" role="alert" hidden></p>
+      <form id="login-form">
+        <label for="login-partner">Identyfikator wypożyczalni</label>
+        <input id="login-partner" name="partnerId" required maxlength="50" autocomplete="organization">
+        <label for="login-username">Login</label>
+        <input id="login-username" name="username" required maxlength="50" autocomplete="username">
+        <label for="login-password">Hasło</label>
+        <input id="login-password" name="password" type="password" required maxlength="128" autocomplete="current-password">
+        <button type="submit">Zaloguj</button>
+      </form>
+    </section>
+    <div id="day-plan" hidden>
+      <header class="day-header">
+        <nav aria-label="Menu właściciela">
+          <a href="/staff/owner-day" id="day-home-link" aria-current="page">Plan dnia</a>
+          <a href="/staff/owner-shops" id="day-header-shops">Punkty</a>
+          <a href="/staff/owner-payments" id="day-payments-link">Płatności</a>
+          <a href="/staff/owner-dashboard" id="day-header-dashboard">Wyniki Partnera</a>
+          <a href="/staff/owner-staff" id="day-members-link">Pracownicy</a>
+          <a href="/staff?view=operations" id="day-operations-link">Rezerwacje punktu</a>
+          <a data-shop-settings="overview" hidden>Ustawienia</a>
+        </nav>
+        <div class="session-bar">
+          <button id="day-search-open" type="button" class="ghost-btn" aria-haspopup="dialog" aria-keyshortcuts="Control+K Meta+K">Szukaj</button>
+          <span id="session-identity"></span>
+          <button id="logout-button" type="button" class="ghost-btn">Wyloguj</button>
+        </div>
+      </header>
+      <dialog id="day-search" aria-labelledby="day-search-title">
+        <h2 id="day-search-title">Znajdź zadanie</h2>
+        <label for="day-search-query">Szukaj działania lub ekranu</label>
+        <input id="day-search-query" type="search" autofocus>
+        <p id="day-search-status" role="status"></p>
+        <ul id="day-search-results"></ul>
+        <form method="dialog">
+          <button type="submit" class="ghost-btn">Zamknij</button>
+        </form>
+      </dialog>
+      <div class="day-heading">
+        <div>
+          <h1>Plan dnia</h1>
+          <p><time id="day-date"></time></p>
+        </div>
+        <div id="day-shop-control" hidden>
+          <label for="day-shop">Punkt</label>
+          <select id="day-shop"></select>
+        </div>
+      </div>
+      <p id="day-no-shops" hidden>Brak punktów wypożyczalni.</p>
+      <div id="day-navigation" class="day-navigation" hidden>
+        <button id="day-previous" type="button" class="ghost-btn" aria-label="Poprzedni dzień">←</button>
+        <button id="day-today" type="button" class="ghost-btn">Dzisiaj</button>
+        <button id="day-next" type="button" class="ghost-btn" aria-label="Następny dzień">→</button>
+        <button id="day-calendar-open" type="button" class="ghost-btn" aria-haspopup="dialog">Kalendarz</button>
+      </div>
+      <dialog id="day-calendar" aria-labelledby="day-calendar-title">
+        <h2 id="day-calendar-title">Kalendarz</h2>
+        <div class="day-calendar-heading">
+          <button id="day-calendar-previous" type="button" class="ghost-btn" aria-label="Poprzedni miesiąc">←</button>
+          <strong id="day-calendar-month" aria-live="polite"></strong>
+          <button id="day-calendar-next" type="button" class="ghost-btn" aria-label="Następny miesiąc">→</button>
+        </div>
+        <div class="day-calendar-grid" aria-hidden="true">
+          <span>Pn</span><span>Wt</span><span>Śr</span><span>Cz</span><span>Pt</span><span>So</span><span>Nd</span>
+        </div>
+        <div id="day-calendar-days" class="day-calendar-grid"></div>
+        <form method="dialog">
+          <button type="submit" class="ghost-btn">Zamknij</button>
+        </form>
+      </dialog>
+      <div id="day-schedule" hidden>
+        <nav class="day-navigation" aria-label="Działania wybranego punktu">
+          <a id="day-new-booking" class="ghost-btn">Nowa rezerwacja</a>
+        </nav>
+        <div class="day-counts">
+          <div class="day-card" role="group" aria-labelledby="planned-pickups-label">
+            <span id="planned-pickups-label">Planowane odbiory</span><strong id="planned-pickups"></strong>
+          </div>
+          <div class="day-card" role="group" aria-labelledby="planned-returns-label">
+            <span id="planned-returns-label">Planowane przyjęcia</span><strong id="planned-returns"></strong>
+          </div>
+          <div class="day-card day-count-late" role="group" aria-labelledby="late-pickups-label">
+            <span id="late-pickups-label">Spóźnione odbiory</span><strong id="late-pickups"></strong>
+          </div>
+          <div class="day-card day-count-late" role="group" aria-labelledby="late-returns-label">
+            <span id="late-returns-label">Spóźnione przyjęcia</span><strong id="late-returns"></strong>
+          </div>
+          <div class="day-card" role="group" aria-labelledby="online-bikes-label">
+            <span id="online-bikes-label">Rowery w puli online</span><strong id="online-bikes"></strong>
+          </div>
+        </div>
+        <div class="day-workspace">
+          <section class="day-card" aria-labelledby="operations-title">
+            <h2 id="operations-title">Odbiory i przyjęcia</h2>
+            <p id="day-empty" hidden>Brak odbiorów i przyjęć.</p>
+            <ul id="day-operations" class="day-operation-list"></ul>
+          </section>
+          <div class="day-sidebar">
+            <section class="day-card" aria-labelledby="attention-title">
+              <h2 id="attention-title">Wymaga uwagi</h2>
+              <p id="day-attention-empty" hidden>Brak pilnych spraw.</p>
+              <ul id="day-attention" class="day-operation-list"></ul>
+            </section>
+            <section class="day-card" aria-labelledby="day-shop-settings-title">
+              <h2 id="day-shop-settings-title">Ten punkt</h2>
+              <nav class="day-navigation" aria-label="Ustawienia wybranego punktu">
+                <a data-shop-settings="hours" class="ghost-btn">Godziny otwarcia</a>
+                <a data-shop-settings="stock" class="ghost-btn">Pula online</a>
+                <a data-shop-settings="rules" class="ghost-btn">Reguły rezerwacji</a>
+              </nav>
+            </section>
+          </div>
+        </div>
+      </div>
+      <dialog id="day-details" aria-labelledby="day-details-title">
+        <h2 id="day-details-title"></h2>
+        <p id="day-details-status"></p>
+        <dl id="day-details-timing"></dl>
+        <section id="day-details-history" aria-labelledby="day-details-history-title" hidden>
+          <h3 id="day-details-history-title">Historia zmian terminu</h3>
+          <ul id="day-details-changes"></ul>
+        </section>
+        <dl id="day-details-contact"></dl>
+        <p id="day-details-error" class="error" role="alert" hidden></p>
+        <p id="day-details-saved" role="status" hidden></p>
+        <div id="day-details-actions"></div>
+        <form method="dialog">
+          <button type="submit">Zamknij</button>
+        </form>
+      </dialog>
+    </div>
+    <p id="error" class="error" role="alert" hidden></p>
+  </main>
+</body>
+</html>

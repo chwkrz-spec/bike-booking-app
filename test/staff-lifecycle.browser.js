@@ -14,7 +14,7 @@ function runAdmin(args, { input } = {}) {
   });
 }
 
-test('Właściciel z CLI zarządza statusem, resetem hasła i dezaktywacją Pracownika obsługi w panelu /staff', async (t) => {
+test('Właściciel zarządza kontem i uprawnieniami Pracownika obsługi w dwóch punktach z Planu dnia', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'bike-staff-browser-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const databasePath = join(dir, 'booking.sqlite');
@@ -43,7 +43,7 @@ test('Właściciel z CLI zarządza statusem, resetem hasła i dezaktywacją Prac
   const ownerPage = await ownerContext.newPage();
   ownerPage.setDefaultTimeout(4000);
 
-  await ownerPage.goto(app.origin + '/staff');
+  await ownerPage.goto(app.origin + '/staff?view=operations');
   await ownerPage.getByLabel('Identyfikator wypożyczalni').fill('tatry-bikes');
   await ownerPage.getByLabel('Login', { exact: true }).fill('szef');
   await ownerPage.getByLabel('Hasło', { exact: true }).fill('owner-tatry-secret-12');
@@ -54,18 +54,52 @@ test('Właściciel z CLI zarządza statusem, resetem hasła i dezaktywacją Prac
   await ownerPage.getByRole('button', { name: 'Dodaj punkt' }).click();
   await ownerPage.getByText('Dodano punkt.').waitFor();
 
+  await ownerPage.getByLabel('Nazwa nowego punktu').fill('Punkt Zachód');
+  await ownerPage.getByRole('button', { name: 'Dodaj punkt' }).click();
+  await ownerPage.getByLabel('Punkt', { exact: true }).locator('option', { hasText: 'Punkt Zachód' }).waitFor({ state: 'attached' });
+
+  await ownerPage.getByRole('link', { name: 'Plan dnia' }).click();
+  const dayShop = ownerPage.getByLabel('Punkt', { exact: true });
+  await dayShop.selectOption({ label: 'Punkt Zachód' });
+  await ownerPage.getByText('Brak odbiorów i przyjęć.').waitFor();
+  await ownerPage.getByRole('navigation', { name: 'Menu właściciela' }).getByRole('link', { name: 'Pracownicy' }).click();
+  await ownerPage.getByRole('heading', { name: 'Pracownicy' }).waitFor();
+  assert.equal(await ownerPage.getByRole('heading', { name: 'Rezerwacje punktu' }).count(), 0);
+
   await ownerPage.getByLabel('Login pracownika').fill('anna');
   await ownerPage.getByLabel('Hasło początkowe').fill('anna-initial-secret-12');
   await ownerPage.getByRole('button', { name: 'Dodaj pracownika' }).click();
   await ownerPage.getByText('Dodano pracownika.').waitFor();
 
-  await ownerPage.getByLabel('Przypisz do punktu').check();
-  await ownerPage.getByRole('button', { name: 'Zapisz uprawnienia' }).click();
+  const assignedShop = ownerPage.getByLabel('Przypisany punkt');
+  const assigned = ownerPage.getByLabel('Przypisz do punktu');
+  const canRefund = ownerPage.getByLabel('Może zatwierdzać zwroty');
+  const saveAssignment = ownerPage.getByRole('button', { name: 'Zapisz uprawnienia' });
+  await assignedShop.selectOption({ label: 'Punkt Centrum' });
+  await assigned.check();
+  await canRefund.check();
+  await saveAssignment.click();
   await ownerPage.getByText('Zapisano uprawnienia.').waitFor();
 
-  const annaRow = ownerPage.locator('#member-rows tr', { hasText: 'anna' });
-  await annaRow.getByText('Aktywny').waitFor();
+  await assignedShop.selectOption({ label: 'Punkt Zachód' });
+  await assigned.check();
+  await saveAssignment.click();
+  await ownerPage.getByText('Zapisano uprawnienia.').waitFor();
 
+  await ownerPage.reload();
+  await assignedShop.selectOption({ label: 'Punkt Centrum' });
+  assert.equal(await assigned.isChecked(), true);
+  assert.equal(await canRefund.isChecked(), true);
+  await assignedShop.selectOption({ label: 'Punkt Zachód' });
+  assert.equal(await assigned.isChecked(), true);
+  assert.equal(await canRefund.isChecked(), false);
+
+  await ownerPage.getByRole('link', { name: 'Wróć do Planu dnia' }).click();
+  await ownerPage.getByRole('heading', { name: 'Plan dnia' }).waitFor();
+  assert.equal(new URL(ownerPage.url()).searchParams.get('date'), '2027-01-15');
+  assert.equal(await dayShop.locator('option:checked').innerText(), 'Punkt Zachód');
+
+  const annaRow = ownerPage.locator('#member-rows tr', { hasText: 'anna' });
   // Pracownik anna loguje się w oddzielnym kontekście przeglądarki
   const staffContext = await browser.newContext();
   const staffPage = await staffContext.newPage();
@@ -80,17 +114,22 @@ test('Właściciel z CLI zarządza statusem, resetem hasła i dezaktywacją Prac
   await staffPage.locator('#staff-shop').waitFor();
   assert.deepEqual(
     await staffPage.locator('#staff-shop option').allTextContents(),
-    ['Punkt Centrum'],
+    ['Punkt Centrum', 'Punkt Zachód'],
   );
 
-  // Właściciel resetuje hasło pracownika anna
+  assert.equal((await staffPage.goto(app.origin + '/staff/owner-staff')).status(), 403);
+
+  // Właściciel resetuje hasło pracownika anna z odnośnika do formularza.
+  await ownerPage.goto(app.origin + '/staff/owner-staff#reset-member-password');
+  await ownerPage.locator('#reset-member:focus').waitFor();
+  await annaRow.getByText('Aktywny').waitFor();
   await ownerPage.getByLabel('Pracownik do resetu hasła').selectOption('anna');
   await ownerPage.getByLabel('Nowe hasło pracownika').fill('anna-rotated-secret-12');
   await ownerPage.getByRole('button', { name: 'Zresetuj hasło' }).click();
   await ownerPage.getByText('Zresetowano hasło pracownika.').waitFor();
 
   // Sesja pracownika została unieważniona, stare hasło nie działa, nowe loguje
-  await staffPage.reload();
+  await staffPage.goto(app.origin + '/staff');
   await staffPage.getByLabel('Identyfikator wypożyczalni').waitFor();
   await staffPage.getByLabel('Identyfikator wypożyczalni').fill('tatry-bikes');
   await staffPage.getByLabel('Login', { exact: true }).fill('anna');
@@ -125,6 +164,6 @@ test('Właściciel z CLI zarządza statusem, resetem hasła i dezaktywacją Prac
   await staffPage.locator('#staff-shop').waitFor();
   assert.deepEqual(
     await staffPage.locator('#staff-shop option').allTextContents(),
-    ['Punkt Centrum'],
+    ['Punkt Centrum', 'Punkt Zachód'],
   );
 });

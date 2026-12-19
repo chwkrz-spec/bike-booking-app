@@ -24,13 +24,21 @@ function timestamp(value) {
   return parsed;
 }
 
+function hoursForDate(settings, { date, day }) {
+  return settings.holidayHours[date] ?? settings.weeklyHours[day];
+}
+
+export function openingHoursAt(settings, timestamp) {
+  return hoursForDate(settings, localTime(timestamp));
+}
+
 export function bookingCalendar(settings, now, channelNoticeMinutes = 30) {
   const firstPickup = now + Math.max(channelNoticeMinutes, settings.minimumNoticeMinutes) * minute;
   const lastPickup = now + settings.bookingHorizonMinutes * minute;
   const maxDuration = settings.maxRentalMinutes * minute;
 
   function hours({ date, day }) {
-    return settings.holidayHours[date] ?? settings.weeklyHours[day];
+    return hoursForDate(settings, { date, day });
   }
 
   function pricingPeriod(at) {

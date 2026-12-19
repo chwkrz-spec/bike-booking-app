@@ -103,7 +103,7 @@ test('Gość przechodzi 4 kroki akordeonu, widzi skrócone i pełne warunki oraz
   const staff = await browser.newPage({
     httpCredentials: { username: 'obsluga', password: 'showcase-credentials' },
   });
-  await staff.goto(app.origin + '/staff');
+  await staff.goto(app.origin + '/staff?view=operations');
   const row = staff.getByRole('row').filter({ hasText: 'pilot@example.test' });
   await row.waitFor();
   assert.match(await row.textContent(), /\+48 500 123 456/);

@@ -70,9 +70,21 @@ function enforceStaffCsrf(request, { canonicalOrigin, allowBasicCompatibility = 
 }
 
 
+const staffPages = new Map([
+  ['/staff', 'staff.html'],
+  ['/staff/owner-day', 'owner-day.html'],
+  ['/staff/owner-shops', 'owner-shops.html'],
+  ['/staff/owner-staff', 'staff.html'],
+  ['/staff/owner-payments', 'owner-payments.html'],
+  ['/staff/owner-dashboard', 'owner-dashboard.html'],
+]);
+
 const assets = new Map([
   ['/assets/styles.css', ['styles.css', 'text/css']],
   ['/assets/common.js', ['common.js', 'text/javascript']],
+  ['/assets/operator-refund-cases.js', ['operator-refund-cases.js', 'text/javascript']],
+  ['/assets/refund-case-links.js', ['refund-case-links.js', 'text/javascript']],
+  ['/assets/refund-case-timeline.js', ['refund-case-timeline.js', 'text/javascript']],
   ['/assets/country-codes.js', ['country-codes.js', 'text/javascript']],
   ['/assets/renter-language.js', ['renter-language.js', 'text/javascript']],
   ['/assets/widget.js', ['widget.js', 'text/javascript']],
@@ -80,7 +92,12 @@ const assets = new Map([
   ['/assets/widget-popup.js', ['widget-popup.js', 'text/javascript']],
   ['/assets/payment.js', ['payment.js', 'text/javascript']],
   ['/assets/booking.js', ['booking.js', 'text/javascript']],
+  ['/assets/owner-day.js', ['owner-day.js', 'text/javascript']],
+  ['/assets/owner-shops.js', ['owner-shops.js', 'text/javascript']],
+  ['/assets/owner-payments.js', ['owner-payments.js', 'text/javascript']],
+  ['/assets/owner-day.css', ['owner-day.css', 'text/css']],
   ['/assets/staff.js', ['staff.js', 'text/javascript']],
+  ['/assets/staff-refund-cases.js', ['staff-refund-cases.js', 'text/javascript']],
   ['/assets/owner-dashboard.js', ['owner-dashboard.js', 'text/javascript']],
   ['/assets/owner-dashboard.css', ['owner-dashboard.css', 'text/css']],
   ['/assets/staff-amendments.js', ['staff-amendments.js', 'text/javascript']],
@@ -90,11 +107,12 @@ const assets = new Map([
   ['/assets/staff-widgets.js', ['staff-widgets.js', 'text/javascript']],
 ]);
 
-async function file(response, name, type = 'text/html', { widgetMode, noIndex } = {}) {
+async function file(response, name, type = 'text/html', { widgetMode, noIndex, operatorPage } = {}) {
   const content = await readFile(new URL('../public/' + name, import.meta.url));
   let policy = "default-src 'self'; object-src 'none'; base-uri 'none'";
   if (widgetMode) policy += "; img-src 'self' https:";
   if (widgetMode && widgetMode !== 'inline') policy += "; frame-ancestors 'none'";
+  if (operatorPage) policy += "; frame-ancestors 'none'; form-action 'none'";
   response.writeHead(200, {
     'Content-Type': type + '; charset=utf-8',
     'Cache-Control': 'no-store',
@@ -152,10 +170,12 @@ export function createApp({
   emailDelivery,
   publicOrigin,
   operatorToken,
+  operatorActor,
   verifyPayment,
   trustProxy = process.env.TRUST_PROXY === '1',
   stripe,
 } = {}) {
+  const refundOperator = typeof operatorActor === 'string' ? operatorActor.trim() : '';
   const loginIpLimiter = createSlidingWindowLimiter({ limit: 5, now });
   const loginAccountLimiter = createSlidingWindowLimiter({ limit: 5, now });
   const checkoutIpLimiter = createSlidingWindowLimiter({ limit: 10, now });
@@ -208,6 +228,23 @@ export function createApp({
         const expected = Buffer.from(`Bearer ${operatorToken ?? ''}`);
         if (!operatorToken || supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) {
           return json(response, 401, { error: 'Wymagane logowanie operatora.' });
+        }
+        if (path === '/api/operator/refund-cases' && method === 'GET') {
+          return json(response, 200, booking.refundCases.list());
+        }
+        const refundCase = path.match(/^\/api\/operator\/refund-cases\/([\w-]+)$/);
+        if (refundCase && method === 'GET') {
+          return json(response, 200, booking.refundCases.detail(refundCase[1]));
+        }
+        const refundAction = path.match(/^\/api\/operator\/refund-cases\/([\w-]+)\/(start|close)$/);
+        if (refundAction && method === 'POST') {
+          if (!refundOperator) throw new OperationError(403, 'Skonfiguruj tożsamość operatora w rejestrze spraw.');
+          const input = await staffBody(request);
+          const [, id, action] = refundAction;
+          const result = action === 'start'
+            ? booking.refundCases.startReview(id, refundOperator, now())
+            : booking.refundCases.closeManually(id, refundOperator, now(), input);
+          return json(response, 200, result);
         }
         if (path === '/api/operator/audit-log' && method === 'GET') {
           return json(response, 200, booking.queryAuditLog({
@@ -274,23 +311,29 @@ export function createApp({
         }
       }
 
-      if (path === '/staff' || path === '/staff/owner-dashboard' || path.startsWith('/api/staff/')) {
+      if (staffPages.has(path) || path.startsWith('/api/staff/')) {
         const sessionActor = management.authenticateSession(cookieValue(request.headers.cookie, sessionCookieName));
         const basicActor = !sessionActor && allowBasicAuth ? management.authenticateBasic(request.headers.authorization) : null;
         const baseActor = sessionActor ?? basicActor;
         const actor = baseActor && { ...baseActor, ip: clientIp(request, { trustProxy }) };
         const authMethod = sessionActor ? 'session' : basicActor ? 'basic' : null;
-        if ((path === '/staff' || path === '/staff/owner-dashboard') && method === 'GET') {
+        if (staffPages.has(path) && method === 'GET') {
           if (!actor) {
             if (allowBasicAuth) {
               response.setHeader('WWW-Authenticate', 'Basic realm="Panel pokazowy"');
               return json(response, 401, { error: 'Wymagane logowanie obsługi.' });
             }
-            return await file(response, path === '/staff' ? 'staff.html' : 'owner-dashboard.html');
+            return await file(response, staffPages.get(path));
           }
-          if (path === '/staff') return await file(response, 'staff.html');
-          if (actor.role !== 'owner') throw new OperationError(403, 'Brak uprawnień do panelu właściciela.');
-          return await file(response, 'owner-dashboard.html');
+          if (path === '/staff' && actor.role === 'owner' && url.searchParams.get('view') !== 'operations'
+            && !url.searchParams.get('refundCase')) {
+            response.writeHead(302, { Location: '/staff/owner-day', 'Cache-Control': 'no-store' });
+            return response.end();
+          }
+          if (path !== '/staff' && actor.role !== 'owner') {
+            throw new OperationError(403, 'Brak uprawnień do panelu właściciela.');
+          }
+          return await file(response, staffPages.get(path));
         }
         if (!actor) {
           if (allowBasicAuth) response.setHeader('WWW-Authenticate', 'Basic realm="Panel pokazowy"');
@@ -302,8 +345,37 @@ export function createApp({
         if (path === '/api/staff/session' && method === 'GET') {
           return json(response, 200, { partnerId: actor.partnerId, username: actor.username, role: actor.role });
         }
+        if (path === '/api/staff/owner-shops' && method === 'GET') {
+          return json(response, 200, booking.ownerShops(actor));
+        }
+        if (path === '/api/staff/owner-day' && method === 'GET') {
+          const params = url.searchParams;
+          return json(response, 200, booking.ownerDay(actor, params.get('shopId'), params.get('date'), {
+            keepDate: params.get('keepDate') === 'true',
+            bookingId: params.get('bookingId'),
+            operationType: params.get('operationType'),
+          }));
+        }
+        if (path === '/api/staff/owner-payments' && method === 'GET') {
+          return json(response, 200, booking.ownerPayments(actor, url.searchParams.get('shopId')));
+        }
         if (path === '/api/staff/owner-dashboard' && method === 'GET') {
           return json(response, 200, booking.ownerDashboard(actor, Object.fromEntries(url.searchParams)));
+        }
+        if (path === '/api/staff/refund-cases' && method === 'GET') {
+          return json(response, 200, booking.staffRefundCases(actor));
+        }
+        if (path === '/api/staff/refund-cases/pending' && method === 'GET') {
+          return json(response, 200, booking.staffPendingRefunds(actor));
+        }
+        const staffRefundAction = path.match(/^\/api\/staff\/refund-cases\/([\w-]+)\/(report|notes)$/);
+        if (staffRefundAction && method === 'POST') {
+          const { message } = await staffBody(request);
+          return json(response, 200, booking.updateStaffRefundCase(actor, staffRefundAction[1], staffRefundAction[2], message));
+        }
+        const staffRefundCase = path.match(/^\/api\/staff\/refund-cases\/([\w-]+)$/);
+        if (staffRefundCase && method === 'GET') {
+          return json(response, 200, booking.staffRefundCase(actor, staffRefundCase[1]));
         }
         if (path === '/api/staff/bookings' && method === 'GET') {
           return json(response, 200, booking.staffBookings(actor));
@@ -373,7 +445,11 @@ export function createApp({
           const input = await staffBody(request);
           if (action === 'pickup') return json(response, 200, booking.assignPickup(actor, shopId, bookingId, input));
           if (action === 'substitute') return json(response, 200, booking.substituteEquipment(actor, shopId, bookingId, input));
-          if (action === 'return') return json(response, 200, booking.returnEquipment(actor, shopId, bookingId));
+          if (action === 'return') {
+            return json(response, 200, booking.returnEquipment(actor, shopId, bookingId, {
+              reportExisting: input?.reportExisting === true,
+            }));
+          }
           return json(response, 200, booking.markNoShow(actor, shopId, bookingId));
         }
         const assisted = path.match(/^\/api\/staff\/shops\/([\w-]+)\/(assisted-offer|payment-links)$/);
@@ -553,6 +629,9 @@ export function createApp({
         booking.staffCheckout(staffCheckoutPage[1]);
         return await file(response, 'staff-checkout.html', 'text/html', { noIndex: true });
       }
+      if (method === 'GET' && path === '/operator/refund-cases') {
+        return await file(response, 'operator-refund-cases.html', 'text/html', { noIndex: true, operatorPage: true });
+      }
       if (method === 'GET' && path === '/') return await file(response, 'widget.html');
       const paymentSimulatorPage = path.match(/^\/payment-simulator\/([\w-]+)$/);
       if (method === 'GET' && paymentSimulatorPage) {
@@ -606,6 +685,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     emailDelivery,
     publicOrigin,
     operatorToken: process.env.EMAIL_OPERATOR_TOKEN,
+    operatorActor: process.env.EMAIL_OPERATOR_ACTOR,
     requireHttpsOrigin: !allowInsecureLocal,
   });
   server.listen(port, '127.0.0.1', () => {
