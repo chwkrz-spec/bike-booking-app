@@ -67,6 +67,23 @@ test('Właściciel widzi braki jednej przyszłej rezerwacji i zapisuje uzgodnion
     owner.clock.fastForward(60_000),
   ]);
   assert.equal(await bikeSelect.evaluate((select) => select === document.activeElement), true);
+  const created = await post('/api/staff/shops/' + shopId + '/catalog', {
+    kind: 'bike', name: 'Rower zapasowy', hourlyRate: 2400,
+  }, headers);
+  assert.equal(created.status, 201);
+  const newOption = created.body.id;
+  assert.equal((await post(stockPath, { itemId: newOption, quantity: 1 }, headers)).status, 200);
+  await owner.clock.fastForward(60_000);
+  await bikeSelect.locator('option[value="' + newOption + '"]').waitFor({ state: 'attached' });
+  assert.equal(await bikeSelect.inputValue(), 'rower-dzieciecy');
+  assert.equal(await bikeSelect.evaluate((select) => select === document.activeElement), true);
+  assert.equal(await replacement.getAttribute('open'), '');
+  await bikeSelect.selectOption(newOption);
+  assert.equal((await post(stockPath, { itemId: newOption, quantity: 0 }, headers)).status, 200);
+  await owner.clock.fastForward(60_000);
+  await details.getByText('Dostępne działania lub wybory zmieniły się. Sprawdź formularz przed zapisem.').waitFor();
+  assert.equal(await bikeSelect.inputValue(), '');
+  await bikeSelect.selectOption('rower-dzieciecy');
   owner.once('dialog', (confirmation) => confirmation.accept());
   await replacement.getByRole('button', { name: 'Zapisz uzgodniony zamiennik' }).click();
   await details.getByText('Zapisano uzgodniony zamiennik.').waitFor();

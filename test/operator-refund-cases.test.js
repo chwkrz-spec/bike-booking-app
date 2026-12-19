@@ -44,7 +44,9 @@ test('Operator prowadzi i zamyka sprawę z saldem po udokumentowanej wypłacie p
   const partnerView = await app.request('/api/staff/refund-cases/' + refund.id, { headers: ownerHeaders });
   assert.equal(partnerView.status, 200);
   assert.equal(partnerView.body.status, 'closed');
-  assert.equal(JSON.stringify(partnerView.body).includes(closure.evidence), false);
+  assert.deepEqual(partnerView.body.timeline, [{
+    type: 'manually-closed', createdAt: '2027-01-15T14:15:00.000Z', verification: closure.verification,
+  }]);
 });
 
 test('Token operatora bez przypisanej osoby umożliwia odczyt, a czynności pozostają niedostępne', async t => {

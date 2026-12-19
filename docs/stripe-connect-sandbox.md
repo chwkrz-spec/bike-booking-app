@@ -25,9 +25,11 @@ Przez istniejące funkcje aplikacji sprawdzimy też pełny zwrot i zmianę rezer
 2. W osobnym terminalu zaloguj [Stripe CLI](https://docs.stripe.com/stripe-cli) do tego samego środowiska poleceniem `stripe login`. Uruchom polecenie poniżej i pozostaw proces uruchomiony. Sekret podpisu z tego nasłuchu wprowadź lokalnie jako `STRIPE_WEBHOOK_SECRET`.
 
    ```sh
-   stripe listen --events checkout.session.completed,checkout.session.async_payment_succeeded,checkout.session.async_payment_failed,checkout.session.expired \
+   stripe listen --events checkout.session.completed,checkout.session.async_payment_succeeded,checkout.session.async_payment_failed,checkout.session.expired,refund.created,refund.updated \
      --forward-connect-to http://127.0.0.1:3036/api/stripe/webhook
    ```
+
+   Zestawienie płatności używa daty potwierdzenia podanej w zdarzeniu Stripe. Jeżeli starsze dane lub odczyt stanu nie zawierają tej daty, zestawienie używa czasu odczytu do chwili otrzymania właściwego zdarzenia.
 
 3. W lokalnym pliku `.env` przeznaczonym dla tej próby ustaw poniższe zmienne.
 

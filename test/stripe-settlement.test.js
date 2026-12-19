@@ -96,3 +96,49 @@ test('Rejestr grupuje próby tej samej należności i zachowuje drugą sprawę t
     [9000, 'partner-cancellation', 'failed'],
   ]);
 });
+
+test('Okres płatności przypisuje opóźnione wpłaty do daty obciążenia w Warszawie', async t => {
+  const { app, notify, advance } = await stripeFixture(t, false, undefined, { clockDate: '2027-01-15T22:58:00.000Z' });
+  advance(5);
+  const created = Date.parse('2027-01-15T22:59:00.000Z') / 1000;
+  assert.equal((await notify({}, undefined, undefined, { created })).status, 200);
+  assert.equal((await staffBookings(app)).length, 1);
+  advance(6 * 24 * 60);
+  const { body } = await app.request('/api/staff/owner-payments', { headers: staff });
+  assert.deepEqual(body.period, { from: '2027-01-16', to: '2027-01-22' });
+  assert.equal(body.finances.collected, 0);
+});
+
+test('Zdarzenie Stripe koryguje dzień ukończonego zwrotu po późniejszym odczycie statusu', async t => {
+  const { app, notify, advance } = await stripeFixture(t);
+  assert.equal((await notify()).status, 200);
+  const [booking] = await staffBookings(app);
+  assert.equal((await post(app, '/api/staff/bookings/' + booking.id + '/cancel', {}, staff)).status, 200);
+  await app.server.flushPayments();
+  advance(10 * 60);
+  await app.server.flushPayments();
+  const [observed] = await refundHistory(app, booking);
+  assert.equal(observed.status, 'completed');
+  assert.equal(observed.resolvedAt, '2027-01-15T23:03:00.000Z');
+  advance(6 * 24 * 60);
+
+  const weekly = async () => (await app.request('/api/staff/owner-payments', { headers: staff })).body;
+  assert.deepEqual((await weekly()).period, { from: '2027-01-16', to: '2027-01-22' });
+  assert.equal((await weekly()).finances.refunded, 10000);
+
+  const created = Date.parse('2027-01-15T22:59:00.000Z') / 1000;
+  const refund = {
+    id: 're_test_1', payment_intent: 'pi_demo', amount: 10000, currency: 'pln',
+    metadata: { request_id: observed.id }, status: 'succeeded',
+  };
+  const confirmation = { type: 'refund.updated', created, previousAttributes: { status: 'pending' } };
+  const updated = (account, previous = confirmation.previousAttributes, change = {}) =>
+    notify({ ...refund, ...change }, account, undefined, { ...confirmation, previousAttributes: previous });
+  assert.equal((await updated('acct_other')).status, 400);
+  assert.equal((await updated(undefined, { metadata: {} })).status, 200);
+  assert.equal((await weekly()).finances.refunded, 10000);
+  assert.equal((await updated(undefined)).status, 200);
+  assert.equal((await updated(undefined)).status, 200);
+  assert.equal((await weekly()).finances.refunded, 0);
+  assert.deepEqual((await refundHistory(app, booking))[0], observed);
+});

@@ -2,15 +2,7 @@ import { openingHoursAt } from './booking-calendar.js';
 import { warsawDateFilter, weeklyPaymentPeriod } from './owner-payments.js';
 import { OperationError } from './operation-error.js';
 
-const dateFormat = new Intl.DateTimeFormat('en-CA', {
-  timeZone: 'Europe/Warsaw', year: 'numeric', month: '2-digit', day: '2-digit',
-});
-
-function validDate(value) {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || value.startsWith('0000')) return false;
-  const time = Date.parse(value);
-  return Number.isFinite(time) && new Date(time).toISOString().slice(0, 10) === value;
-}
+import { validDate, warsawDate } from './local-date.js';
 
 function operationStatus(bookingStatus, performedAt, scheduledAt, now, awaitingPickup) {
   if (bookingStatus !== 'confirmed') return bookingStatus;
@@ -32,6 +24,16 @@ function operationsFor(booking, time) {
     { type: 'return', scheduledAt: returnAt, performedAt: returnedAt,
       status: operationStatus(status, returnedAt, returnAt, time, pickedUpAt === null) },
   ];
+}
+
+function describeOperation(booking, { type, scheduledAt, performedAt, status }, history) {
+  const closedAt = status === 'cancelled' || status === 'no_show' ? booking.closedAt() : null;
+  const actualAt = performedAt ?? closedAt;
+  return {
+    bookingId: booking.id, type, status, scheduledAt: new Date(scheduledAt).toISOString(),
+    actualAt: actualAt === null ? null : new Date(actualAt).toISOString(),
+    scheduleHistory: history[type] ?? [], items: booking.items, renter: booking.renter,
+  };
 }
 
 function dayCounts(operations) {
@@ -58,7 +60,7 @@ export function openOwnerShops({ management, bookingsFor, paymentFinances, now }
     const inPaymentPeriod = warsawDateFilter(period);
     const shops = management.shops(actor).map(({ id, name }) => {
       const operations = bookingsFor(id).flatMap((booking) => operationsFor(booking, time))
-        .filter(({ scheduledAt }) => dateFormat.format(scheduledAt) === period.to);
+        .filter(({ scheduledAt }) => warsawDate(scheduledAt) === period.to);
       const { plannedPickups, latePickups, plannedReturns, lateReturns } = dayCounts(operations);
       const { collected, currency } = paymentFinances(id, inPaymentPeriod);
       return {
@@ -74,12 +76,12 @@ export function openOwnerShops({ management, bookingsFor, paymentFinances, now }
 }
 
 export function openOwnerDay({ management, bookingsFor, activeRefundCasesFor, now }) {
-  return function ownerDay(actor, shopId, requestedDate) {
+  return function ownerDay(actor, shopId, requestedDate, { keepDate, bookingId, operationType } = {}) {
     if (actor.role !== 'owner') throw new OperationError(403, 'Brak uprawnień do panelu właściciela.');
     const selectedShop = shopId ?? management.shops(actor)[0]?.id ?? null;
     if (selectedShop !== null) management.accessible(actor, selectedShop);
     const time = now();
-    const today = dateFormat.format(time);
+    const today = warsawDate(time);
     if (requestedDate != null && !validDate(requestedDate)) {
       throw new OperationError(400, 'Podaj prawidłową datę.');
     }
@@ -91,29 +93,28 @@ export function openOwnerDay({ management, bookingsFor, activeRefundCasesFor, no
       firstPickup = Math.min(firstPickup, pickupAt);
       lastReturn = Math.max(lastReturn, returnAt);
     }
-    const minDate = bookings.length ? dateFormat.format(firstPickup) : null;
-    const maxDate = bookings.length ? dateFormat.format(lastReturn) : null;
-    const date = minDate && requestedDate >= minDate && requestedDate <= maxDate ? requestedDate : today;
+    const minDate = bookings.length ? warsawDate(firstPickup) : null;
+    const maxDate = bookings.length ? warsawDate(lastReturn) : null;
+    const inCalendar = minDate && requestedDate >= minDate && requestedDate <= maxDate;
+    const date = requestedDate && (keepDate || inCalendar) ? requestedDate : today;
     const operations = [];
     const overdueOperations = [];
     const atRiskBookings = [];
+    let detail = null;
 
     for (const booking of bookings) {
-      const { id, items, renter, atRiskItems } = booking;
+      const { id, atRiskItems } = booking;
       let history;
-      for (const { type, scheduledAt, performedAt, status } of operationsFor(booking, time)) {
-        const scheduledDate = dateFormat.format(scheduledAt);
+      for (const scheduled of operationsFor(booking, time)) {
+        const { type, scheduledAt, status } = scheduled;
+        const scheduledDate = warsawDate(scheduledAt);
         const isAtRisk = type === 'pickup' && atRiskItems.length > 0;
-        if (scheduledDate !== date && status !== 'late' && !isAtRisk) continue;
+        const isDetail = id === bookingId && type === operationType;
+        if (scheduledDate !== date && status !== 'late' && !isAtRisk && !isDetail) continue;
 
         history ??= booking.scheduleHistory() ?? {};
-        const closedAt = status === 'cancelled' || status === 'no_show' ? booking.closedAt() : null;
-        const actualAt = performedAt ?? closedAt;
-        const operation = {
-          bookingId: id, type, status, scheduledAt: new Date(scheduledAt).toISOString(),
-          actualAt: actualAt === null ? null : new Date(actualAt).toISOString(),
-          scheduleHistory: history[type] ?? [], items, renter,
-        };
+        const operation = describeOperation(booking, scheduled, history);
+        if (isDetail) detail = operation;
         if (status === 'late') overdueOperations.push(operation);
         if (isAtRisk) atRiskBookings.push({ kind: 'at-risk-booking', operation, atRiskItems });
         if (scheduledDate === date) operations.push(operation);
@@ -130,7 +131,7 @@ export function openOwnerDay({ management, bookingsFor, activeRefundCasesFor, no
       date, today, calendar: { minDate, maxDate }, shopId: selectedShop,
       counts: dayCounts(operations),
       onlineBikes: selectedShop === null ? 0 : onlineBikes(management, selectedShop),
-      operations, attention,
+      operations, attention, ...(bookingId && { detail }),
     };
   };
 }

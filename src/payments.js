@@ -12,7 +12,7 @@ export function openPayments(db, refunds, stripe, now, transaction, reconcile, c
   const columns = db.prepare('PRAGMA table_info(payments)').all();
   const fields = {
     provider: "TEXT NOT NULL DEFAULT 'simulator'", account: 'TEXT', session_id: 'TEXT',
-    session_url: 'TEXT', intent: 'TEXT', paid_at: 'INTEGER', blik: 'INTEGER',
+    session_url: 'TEXT', intent: 'TEXT', paid_at: 'INTEGER', provider_paid_at: 'INTEGER', blik: 'INTEGER',
     session_closed: 'INTEGER NOT NULL DEFAULT 0',
   };
   transaction(() => {
@@ -25,19 +25,23 @@ export function openPayments(db, refunds, stripe, now, transaction, reconcile, c
   const insert = db.prepare(`INSERT INTO payments(id,checkout_id,status,provider,account,blik)
     VALUES (?,?,'pending',?,?,?)`);
   const intentOwner = db.prepare('SELECT id FROM payments WHERE intent=?');
-  function accept(id, intent) {
+  const capture = db.prepare('UPDATE payments SET paid_at=?,intent=? WHERE id=? AND intent IS NULL');
+  const confirmCaptureTime = db.prepare(`UPDATE payments
+    SET provider_paid_at = MIN(COALESCE(provider_paid_at, ?), ?) WHERE id=?`);
+  function accept(id, intent, providerPaidAt) {
     transaction(() => {
       const owner = intentOwner.get(intent);
       if (owner && owner.id !== id) {
         throw new OperationError(400, 'Nieprawidłowe powiadomienie Stripe.');
       }
-      db.prepare('UPDATE payments SET paid_at=?,intent=? WHERE id=? AND intent IS NULL').run(now(), intent, id);
+      capture.run(now(), intent, id);
+      if (providerPaidAt !== undefined) confirmCaptureTime.run(providerPaidAt, providerPaidAt, id);
       reconcile(id, now());
     });
   }
-  function resolve(id, status) {
+  function resolve(id, status, providerCompletedAt) {
     transaction(() => {
-      const result = refunds.resolve(id, status, now(), 'stripe');
+      const result = refunds.resolve(id, status, now(), 'stripe', providerCompletedAt);
       if (status === 'failed' && result.reason === 'pickup-amendment') coverFailed(result, now());
     });
   }

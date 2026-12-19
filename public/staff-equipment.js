@@ -109,6 +109,7 @@ export function pickupControls(booking, saves, refreshShop) {
   if (booking.pickupAssignment) {
     const summary = document.createElement('p');
     const labels = booking.pickupAssignment.items.flatMap(({ units }) => units);
+    summary.dataset.control = 'pickup-assignment';
     summary.textContent = 'Wydane rowery: ' + labels.join(', ');
     return summary;
   }
@@ -117,6 +118,7 @@ export function pickupControls(booking, saves, refreshShop) {
   const details = document.createElement('details');
   const summary = document.createElement('summary');
   const form = document.createElement('form');
+  details.dataset.control = 'pickup';
   summary.textContent = 'Przydziel rowery';
   details.append(summary, form);
   const bikes = booking.allocatedItems.filter(({ kind }) => kind === 'bike');
@@ -141,6 +143,7 @@ export function pickupControls(booking, saves, refreshShop) {
 export function equipmentReturnControl(booking, saves, { refreshShop, ownerDay = false } = {}) {
   if (!booking.canReturn) return null;
   const form = document.createElement('form');
+  form.dataset.control = 'return';
   submit(form, ownerDay ? 'Potwierdź przyjęcie' : 'Potwierdź zwrot sprzętu');
   saves(form, async () => {
     if (!window.confirm('Czy cały sprzęt z rezerwacji wrócił do punktu?')) return;
@@ -156,6 +159,7 @@ export function equipmentReturnControl(booking, saves, { refreshShop, ownerDay =
 export function noShowControl(booking, saves, refreshShop) {
   if (!booking.canMarkNoShow) return null;
   const form = document.createElement('form');
+  form.dataset.control = 'no-show';
   submit(form, 'Oznacz nieodebranie sprzętu');
   saves(form, async () => {
     if (!window.confirm('Czy sprzęt z rezerwacji pozostał nieodebrany? Rezerwacja zostanie zamknięta bez zwrotu przedpłaty.')) return;
@@ -188,6 +192,7 @@ export function substitutionControls(booking, stock, saves, refreshShop) {
   const path = '/api/staff/shops/' + booking.shopId + '/bookings/' + booking.id;
   for (const risk of booking.atRiskItems) {
     const notice = document.createElement('p');
+    notice.dataset.control = 'shortage-' + risk.itemId;
     notice.textContent = 'Zagrożona rezerwacja · ' + risk.name + ' · brakuje ' + risk.shortBy + ' szt.';
     controls.append(notice);
     const item = booking.allocatedItems.find(({ itemId }) => itemId === risk.itemId);
@@ -195,6 +200,7 @@ export function substitutionControls(booking, stock, saves, refreshShop) {
     if (!options.length) continue;
     const details = document.createElement('details');
     const summary = document.createElement('summary');
+    details.dataset.control = 'substitute-' + risk.itemId;
     summary.textContent = 'Uzgodnij zamiennik';
     const form = document.createElement('form');
     form.dataset.revision = booking.substitutionRevision;
@@ -203,6 +209,7 @@ export function substitutionControls(booking, stock, saves, refreshShop) {
     const select = document.createElement('select');
     label.htmlFor = select.id = 'substitute-' + id;
     label.textContent = 'Zamiennik';
+    select.required = true;
     select.replaceChildren(...options.map(({ name, id }) => new Option(name, id)));
     form.append(label, select);
     const quantity = field(form, 'substitute-quantity-' + id, 'Liczba sztuk');
@@ -212,7 +219,7 @@ export function substitutionControls(booking, stock, saves, refreshShop) {
     quantity.value = risk.shortBy;
     submit(form, 'Zapisz uzgodniony zamiennik');
     saves(form, async () => {
-      if (!window.confirm('Czy klient zgodził się na ten zamiennik przy tej samej cenie rezerwacji?')) return;
+      if (!window.confirm('Czy osoba wynajmująca sprzęt zgodziła się na ten zamiennik przy tej samej cenie rezerwacji?')) return;
       await request(path + '/substitute', {
         fromItemId: item.itemId,
         toItemId: select.value,

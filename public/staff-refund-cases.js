@@ -1,5 +1,5 @@
-import { formatAmount, formatInstant, get, request } from './common.js';
-import { renderRefundCaseTimeline } from './refund-case-timeline.js';
+import { formatAmount, get, request } from './common.js';
+import { renderRefundAttempts, renderRefundCaseTimeline } from './refund-case-timeline.js';
 import { caseLink, caseStatus, refundCaseLink } from './refund-case-links.js';
 
 const registry = '/api/staff/refund-cases';
@@ -89,12 +89,7 @@ function showDetail(entry) {
   heading.textContent = 'Próby zwrotu';
   const attempts = document.createElement('ul');
   attempts.setAttribute('aria-labelledby', heading.id);
-  for (const attempt of entry.attempts) {
-    const item = document.createElement('li');
-    item.textContent = `${formatInstant(attempt.requestedAt)} · ${formatAmount(attempt.amount, 'PLN')} · ` +
-      (financialStatus[attempt.status] ?? attempt.status);
-    attempts.append(item);
-  }
+  renderRefundAttempts(attempts, entry.attempts, financialStatus);
   content.replaceChildren(facts, heading, attempts);
   const historyTitle = document.createElement('h3');
   historyTitle.id = 'refund-history-title';

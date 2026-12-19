@@ -79,6 +79,40 @@ export function openStripe(db, settings, now, accept, resolve) {
     return find.get(id).stage === 'payment' && p.deadline > now() ? s.url : undefined;
   }
 
+  function eventTime({ created }) {
+    const time = created * 1000;
+    if (Number.isSafeInteger(created) && created > 0 && Number.isSafeInteger(time) && time <= now()) return time;
+  }
+
+  const refundRequest = db.prepare(`SELECT r.id, r.amount, p.account, p.intent, s.remote_id
+    FROM stripe_refunds s JOIN refund_requests r ON r.id=s.request_id
+    JOIN payments p ON p.id=r.payment_id WHERE r.id=? AND p.provider='stripe'`);
+  const rememberRemote = db.prepare(`UPDATE stripe_refunds SET remote_id=?
+    WHERE request_id=? AND (remote_id IS NULL OR remote_id=?)`);
+
+  function verifyRefund(row, result) {
+    if (!result || !/^re_\w+$/.test(result.id) || !row.intent || result.payment_intent !== row.intent ||
+        result.amount !== row.amount || result.currency !== 'pln' || result.metadata?.request_id !== row.id ||
+        (row.remote_id && result.id !== row.remote_id)) reject();
+    if (!rememberRemote.run(result.id, row.id, result.id).changes) reject();
+  }
+
+  function refundNotification(event) {
+    const refund = event.data?.object;
+    if (refund?.status !== 'succeeded') return;
+    if (event.type === 'refund.updated') {
+      const previousStatus = event.data.previous_attributes?.status;
+      if (!previousStatus || previousStatus === 'succeeded') return;
+    }
+    const requestId = refund.metadata?.request_id;
+    if (typeof requestId !== 'string') return;
+    const row = refundRequest.get(requestId);
+    if (!row) return;
+    if (row.account !== event.account) reject();
+    verifyRefund(row, refund);
+    resolve(row.id, 'completed', eventTime(event));
+  }
+
   function notify(raw, header) {
     const fields = (header ?? '').split(',').map(part => part.trim());
     const timestamp = fields.find(f => f.startsWith('t='))?.slice(2);
@@ -89,14 +123,15 @@ export function openStripe(db, settings, now, accept, resolve) {
     let event;
     try { event = JSON.parse(raw); } catch { reject(); }
     if (event.livemode !== false) reject();
+    if (event.type === 'refund.created' || event.type === 'refund.updated') return refundNotification(event);
     if (!['checkout.session.completed', 'checkout.session.async_payment_succeeded',
       'checkout.session.async_payment_failed', 'checkout.session.expired'].includes(event.type)) return;
     const s = event.data?.object;
     if (!s?.client_reference_id) reject();
-    reconcileSession(s.client_reference_id, event.account, s, event.type);
+    reconcileSession(s.client_reference_id, event.account, s, event.type, eventTime(event));
   }
 
-  function reconcileSession(id, owner, s, eventType) {
+  function reconcileSession(id, owner, s, eventType, createdAt) {
     const p = find.get(id);
     verify(p, s);
     if (p.account !== owner || !p.session_id) reject();
@@ -105,7 +140,9 @@ export function openStripe(db, settings, now, accept, resolve) {
     }
     if (s.payment_status !== 'paid') return;
     if (!/^pi_\w+$/.test(s.payment_intent) || (p.intent && p.intent !== s.payment_intent)) reject();
-    accept(p.id, s.payment_intent);
+    const confirmedAt = ['checkout.session.completed', 'checkout.session.async_payment_succeeded'].includes(eventType)
+      ? createdAt : undefined;
+    accept(p.id, s.payment_intent, confirmedAt);
   }
 
   async function refund(row) {
@@ -118,10 +155,8 @@ export function openStripe(db, settings, now, accept, resolve) {
       : await api(account, 'refunds', { payment_intent: intent, amount,
         refund_application_fee: 'true', 'metadata[request_id]': id }, 'refund-' + id);
     // Never infer failure after losing an earlier response: the refund could already exist.
-    if (result === null && !row.started) return resolve(id, 'failed');
-    if (!result || !/^re_\w+$/.test(result.id) || result.payment_intent !== intent ||
-        result.amount !== amount || result.currency !== 'pln' || result.metadata?.request_id !== id) reject();
-    db.prepare('UPDATE stripe_refunds SET remote_id=? WHERE request_id=?').run(result.id, id);
+    if (result === null && !row.started && !refundRequest.get(id).remote_id) return resolve(id, 'failed');
+    verifyRefund(row, result);
     if (result.status === 'succeeded') resolve(id, 'completed');
     if (['failed', 'canceled'].includes(result.status)) resolve(id, 'failed');
   }
